@@ -31,15 +31,25 @@ crate and for a workspace released in lockstep.
 A failed publish can be rerun: release-plz skips the crates already on crates.io, and `publish`
 creates the GitHub release if it is missing.
 
-## Example: `0.1.0`
+## Release branches
 
-1. Create `release/0.1.0` from the default branch, and merge the 0.1 work into it.
-2. Run *Release* on `release/0.1.0` with `version: 0.1.0`, `pre: pre`. Merge the PR it opens:
-   `0.1.0-pre.1` is published.
-3. More work lands on the branch. Run *Release* with `pre: pre` (or `rc`) for `0.1.0-pre.2`, and so
-   on.
-4. Run *Release* with `pre` empty. Merge the PR (`0.1.0`), then merge `release/0.1.0` into the
-   default branch: `0.1.0` is published.
+Name a release branch after what the release is about, not its version: `release/stable-api`,
+`release/upwell`. The version is release-plz's to propose, and may not be known when the branch is
+cut. Each release gets its own branch, which is done once its stable version reaches the default
+branch.
+
+Merge a release branch into the default branch **as a merge commit**. A squash would drop the
+pre-release commits and tags from the default branch's history.
+
+## Example: a first release
+
+1. Create `release/stable-api` from the default branch, and point the release's work at it.
+2. Run *Release* on `release/stable-api` with `version: 0.1.0`, `pre: pre`. Merge the PR it
+   opens: `0.1.0-pre.1` is published.
+3. More work lands on the branch. Run *Release* with `pre: pre` for `0.1.0-pre.2`, and so on, and
+   with `pre: rc` once a build could ship as is.
+4. Run *Release* with `pre` empty. Merge the PR (`0.1.0`), then merge `release/stable-api` into
+   the default branch: `0.1.0` is published.
 
 ## Setup
 
@@ -128,6 +138,11 @@ finds its open release PRs by branch prefix alone. Settings worth knowing:
 - A workspace released in lockstep puts its crates in one `version_group`, with one changelog and
   one tag. Exact pins of path dependencies in `[workspace.dependencies]` (`version = "=0.1.0"`)
   move with the version.
+- In such a workspace, give only the crate that owns the tag `git_tag_name = "v{{ version }}"`,
+  and the rest a name of their own that is never created, such as
+  `git_tag_name = "{{ package }}-v{{ version }}"` at the workspace level. `release-plz release`
+  skips a crate whose tag exists before it asks crates.io, so with one shared name, rerunning a
+  partial publish would skip the crates that were still missing.
 
 ## Actions
 
