@@ -27,6 +27,10 @@ crate and for a workspace released in lockstep.
   - The default branch never holds a pre-release: `check` fails a pull request that would bring
     one, and `publish` refuses one. A stable release PR can also be opened straight into the
     default branch, for a quick patch.
+- **Only releases start a run.** The example workflow below triggers on pushes to the default
+  branch and `release/**` only, and on a release branch runs `publish` only for a release PR's
+  squash commit, which keeps the PR's `chore: release <version>` title. Changing `Cargo.toml`
+  anywhere else (a new dependency, say) starts no job. Keep that title when merging a release PR.
 - **`0.0.0` means never released.** Start a new project at `0.0.0`; it is never published, and the
   first release PR takes the first version from `version`.
 
@@ -71,7 +75,7 @@ name: Release
 
 on:
   push:
-    branches: ["**"]
+    branches: [master, "release/**"] # the default branch and the release branches
     paths: [Cargo.toml] # where the version lives
   workflow_dispatch:
     inputs:
@@ -85,8 +89,12 @@ on:
         type: string
 
 jobs:
+  # Release merges only: anything on the default branch, a release PR's squash commit elsewhere.
   publish:
-    if: github.event_name == 'push'
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref_name == github.event.repository.default_branch ||
+       startsWith(github.event.head_commit.message, 'chore: release '))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -138,7 +146,9 @@ In CI, on pull requests (and pushes to the default branch):
 plus the branch's name), because release-plz finds its open release PRs by branch prefix alone.
 Settings worth knowing:
 
-- `git_tag_name = "v{{ version }}"` matches the default `tag-prefix` of `v`.
+- `git_tag_name = "v{{ version }}"` matches the default `tag-prefix` of `v`. In a workspace, also
+  set `git_release_name = "v{{ version }}"` on the crate that owns the tag: release-plz names the
+  GitHub release `{{ package }}-v{{ version }}` by default there.
 - `git_release_type = "auto"` makes a pre-release a GitHub pre-release.
 - A workspace released in lockstep puts its crates in one `version_group`, with one changelog and
   one tag. Exact pins of path dependencies in `[workspace.dependencies]` (`version = "=0.1.0"`)
