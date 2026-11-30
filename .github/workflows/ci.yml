@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test ./...
+
+  # The actions' scripts, with expressions stubbed out.
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: shellcheck the composite steps
+        run: |
+          mkdir -p "$RUNNER_TEMP/sh"
+          python3 - "$RUNNER_TEMP/sh" <<'PY'
+          import re, sys, yaml
+          for action in ("release-pr", "publish", "check"):
+              steps = yaml.safe_load(open(f"{action}/action.yml"))["runs"]["steps"]
+              for i, step in enumerate(steps):
+                  if "run" in step:
+                      body = re.sub(r"\$\{\{[^}]*\}\}", "X", step["run"])
+                      open(f"{sys.argv[1]}/{action}-{i}.sh", "w").write("#!/usr/bin/env bash\n" + body)
+          PY
+          shellcheck -S warning "$RUNNER_TEMP"/sh/*.sh

@@ -1,0 +1,183 @@
+name: release-flow release PR
+description: >-
+  Open a release PR into the current branch with release-plz, then give it its exact version: the
+  X.Y.Z release-plz proposes (or the one given) with an optional -<pre>.<n> suffix.
+author: retrokiller543
+
+inputs:
+  pre:
+    description: >-
+      Pre-release label, such as pre or rc: the PR sets <X.Y.Z>-<pre>.<n>, n counted from the
+      existing tags. Empty for a stable release, which also folds the version's pre-release
+      changelog sections into its own. The default branch only takes stable releases.
+    default: ""
+  version:
+    description: >-
+      The X.Y.Z to release instead of the one release-plz proposes, for when the next version is
+      known. Needed for the first release of a project whose version is 0.0.0.
+    default: ""
+  github-token:
+    description: >-
+      Pushes the PR branch and opens the PR: Contents and Pull requests, read and write. Not the
+      built-in GITHUB_TOKEN, whose pushes and PRs don't trigger CI. Check out with the same token.
+    required: true
+  manifest:
+    description: The root Cargo.toml.
+    default: Cargo.toml
+  changelog:
+    description: The changelog that a stable release folds its pre-release sections into.
+    default: CHANGELOG.md
+  config:
+    description: The release-plz config. Empty uses release-plz.toml or .release-plz.toml if present.
+    default: ""
+  tag-prefix:
+    description: What comes before the version in a release tag, as in release-plz's git_tag_name.
+    default: v
+  default-branch:
+    description: The branch that only holds stable versions.
+    default: ${{ github.event.repository.default_branch }}
+  release-plz-version:
+    description: The release-plz version to install.
+    default: "0.4.3"
+  semver-checks:
+    description: Install cargo-semver-checks, for configs with semver_check (release-plz's default).
+    default: "true"
+
+outputs:
+  version:
+    description: The version the release PR sets.
+    value: ${{ steps.set.outputs.version }}
+  pr-number:
+    description: The release PR's number.
+    value: ${{ steps.pr.outputs.number }}
+  pr-url:
+    description: The release PR's URL.
+    value: ${{ steps.pr.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        PRE: ${{ inputs.pre }}
+        VERSION: ${{ inputs.version }}
+        DEFAULT_BRANCH: ${{ inputs.default-branch }}
+      run: |
+        set -euo pipefail
+        if [[ "$GITHUB_REF" != refs/heads/* ]]; then
+          echo "::error::run this on a branch, not $GITHUB_REF"; exit 1
+        fi
+        if [ -n "$PRE" ] && [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ]; then
+          echo "::error::$DEFAULT_BRANCH only holds stable versions; open pre-releases on another branch"; exit 1
+        fi
+        if [ -n "$PRE" ] && ! [[ "$PRE" =~ ^[a-z]+$ ]]; then
+          echo "::error::'$PRE' is not a pre-release label like pre or rc"; exit 1
+        fi
+        if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          echo "::error::'$VERSION' is not a version like 0.1.0; give a pre-release label as pre"; exit 1
+        fi
+        if [ "$(git rev-parse --abbrev-ref HEAD)" != "$GITHUB_REF_NAME" ] || [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          echo "::error::check out $GITHUB_REF_NAME with actions/checkout, fetch-depth: 0 and the github-token"; exit 1
+        fi
+
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/../go.mod
+        cache-dependency-path: ${{ github.action_path }}/../go.sum
+
+    - name: Build the release-flow helper
+      shell: bash
+      run: go build -C "$GITHUB_ACTION_PATH/.." -o "$RUNNER_TEMP/release-flow" .
+
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: release-plz@${{ inputs.release-plz-version }}${{ inputs.semver-checks == 'true' && ',cargo-semver-checks' || '' }}
+
+    # release-plz finds its open release PRs by branch prefix alone, whatever their base, so each
+    # base branch gets its own prefix: a release PR into one branch never replaces another's.
+    - name: Open the release PR
+      id: pr
+      shell: bash
+      env:
+        GIT_TOKEN: ${{ inputs.github-token }}
+        CONFIG: ${{ inputs.config }}
+        MANIFEST: ${{ inputs.manifest }}
+      run: |
+        set -euo pipefail
+        rf=$RUNNER_TEMP/release-flow
+        config=$CONFIG
+        if [ -z "$config" ]; then
+          for f in release-plz.toml .release-plz.toml; do
+            if [ -f "$f" ]; then config=$f; break; fi
+          done
+        fi
+        prefix="release-plz-${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}-"
+        "$rf" config "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"
+        before=$("$rf" version "$MANIFEST")
+
+        release-plz release-pr --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" \
+          --git-token "$GIT_TOKEN" --output json > "$RUNNER_TEMP/release-pr.json"
+
+        if [ "$(jq '.prs | length' "$RUNNER_TEMP/release-pr.json")" = 0 ]; then
+          echo "::error::nothing new to release on $GITHUB_REF_NAME since $before"; exit 1
+        fi
+        {
+          echo "before=$before"
+          echo "head=$(jq -r '.prs[0].head_branch' "$RUNNER_TEMP/release-pr.json")"
+          echo "number=$(jq -r '.prs[0].number' "$RUNNER_TEMP/release-pr.json")"
+          echo "url=$(jq -r '.prs[0].html_url' "$RUNNER_TEMP/release-pr.json")"
+        } >> "$GITHUB_OUTPUT"
+
+    # release-plz chose X.Y.Z and wrote its changelog section; this commit on the PR's own branch
+    # makes it the exact version. A version that can't be set closes the PR again.
+    - name: Set the exact version on the release PR
+      id: set
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PRE: ${{ inputs.pre }}
+        VERSION: ${{ inputs.version }}
+        MANIFEST: ${{ inputs.manifest }}
+        CHANGELOG: ${{ inputs.changelog }}
+        PREFIX: ${{ inputs.tag-prefix }}
+        BEFORE: ${{ steps.pr.outputs.before }}
+        HEAD_BRANCH: ${{ steps.pr.outputs.head }}
+        NUMBER: ${{ steps.pr.outputs.number }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        rf=$RUNNER_TEMP/release-flow
+        trap 'gh pr close "$NUMBER" --delete-branch --comment "release-flow could not set the exact version: $RUN_URL" || true' ERR
+
+        git fetch --quiet --tags origin "+refs/heads/$HEAD_BRANCH:refs/remotes/origin/$HEAD_BRANCH"
+        git switch --quiet -C "$HEAD_BRANCH" "origin/$HEAD_BRANCH"
+        proposed=$("$rf" version "$MANIFEST")
+        mapfile -t tags < <(git tag -l "${PREFIX}*")
+        final=$("$rf" final "$proposed" "$VERSION" "$PRE" "$PREFIX" "${tags[@]}")
+        if [ "$("$rf" newer "$BEFORE" "$final")" != true ]; then
+          echo "::error::$final is not newer than $BEFORE, the version on $GITHUB_REF_NAME"; false
+        fi
+
+        if [ "$final" != "$proposed" ]; then
+          release-plz set-version "$final" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
+          "$rf" pin "$MANIFEST" "$final"
+          cargo update --workspace --manifest-path "$MANIFEST"
+        fi
+        if [ -z "$PRE" ] && [ -f "$CHANGELOG" ]; then
+          "$rf" fold-changelog "$CHANGELOG" "$final"
+        fi
+        set_to=$("$rf" version "$MANIFEST")
+        if [ "$set_to" != "$final" ]; then
+          echo "::error::$MANIFEST holds $set_to after setting $final"; false
+        fi
+
+        if ! git diff --quiet; then
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --all -m "chore: release $PREFIX$final"
+          git push --quiet origin "HEAD:$HEAD_BRANCH"
+        fi
+        gh pr edit "$NUMBER" --title "chore: release $PREFIX$final"
+        echo "version=$final" >> "$GITHUB_OUTPUT"
+        echo "::notice::release PR #$NUMBER sets $final"

@@ -1,0 +1,42 @@
+name: release-flow check
+description: >-
+  Fail when the default branch would hold anything but a stable X.Y.Z version: on pull requests
+  into it and on pushes to it. Does nothing for other branches.
+author: retrokiller543
+
+inputs:
+  manifest:
+    description: The root Cargo.toml.
+    default: Cargo.toml
+  default-branch:
+    description: The branch that only holds stable versions.
+    default: ${{ github.event.repository.default_branch }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/../go.mod
+        cache-dependency-path: ${{ github.action_path }}/../go.sum
+
+    - name: Build the release-flow helper
+      shell: bash
+      run: go build -C "$GITHUB_ACTION_PATH/.." -o "$RUNNER_TEMP/release-flow" .
+
+    - name: Check the version
+      shell: bash
+      env:
+        MANIFEST: ${{ inputs.manifest }}
+        DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        BASE_REF: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+        target=${BASE_REF:-$GITHUB_REF_NAME}
+        if [ "$target" != "$DEFAULT_BRANCH" ]; then
+          echo "::notice::$target may hold pre-release versions"; exit 0
+        fi
+        version=$("$RUNNER_TEMP/release-flow" version "$MANIFEST")
+        if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          echo "::error::$version is not a stable version; $DEFAULT_BRANCH only holds versions like 0.1.0"; exit 1
+        fi

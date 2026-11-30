@@ -1,0 +1,153 @@
+# release-flow
+
+GitHub Actions for releasing Rust crates to crates.io with
+[release-plz](https://release-plz.dev), with pre-releases (`0.1.0-pre.1`, `0.1.0-rc.2`) that are
+tried out on a branch before the stable version reaches the default branch. They work for a single
+crate and for a workspace released in lockstep.
+
+## The flow
+
+- **Release PRs, by hand.** Run the repository's release workflow on any branch. release-plz opens
+  a release PR **into that branch**, with the next version (from the conventional commits and
+  `cargo-semver-checks`) and its changelog. The action then gives the PR its exact version:
+  - `version` replaces release-plz's `X.Y.Z` when the next version is known (the first release of a
+    project at `0.0.0` needs it);
+  - `pre` appends `-<pre>.<n>`, with `n` counted from the tags. Leave it empty for a stable release.
+    A stable release also folds the changelog sections of its pre-releases into its own, which
+    stay as their history.
+
+  If there is nothing new to release, the run fails.
+- **Publishing, when a push changes the version.** Merging the release PR is that push.
+  - A pre-release publishes from the branch it was merged into, as a GitHub pre-release. The
+    branch keeps every pre-release's version commit and changelog section.
+  - A stable version publishes only from the default branch: set it on the release branch, then
+    merge the branch into the default branch.
+  - The default branch never holds a pre-release: `check` fails a pull request that would bring
+    one, and `publish` refuses one. A stable release PR can also be opened straight into the
+    default branch, for a quick patch.
+- **`0.0.0` means never released.** Start a new project at `0.0.0`; it is never published, and the
+  first release PR takes the first version from `version`.
+
+A failed publish can be rerun: release-plz skips the crates already on crates.io, and `publish`
+creates the GitHub release if it is missing.
+
+## Example: `0.1.0`
+
+1. Create `release/0.1.0` from the default branch, and merge the 0.1 work into it.
+2. Run *Release* on `release/0.1.0` with `version: 0.1.0`, `pre: pre`. Merge the PR it opens:
+   `0.1.0-pre.1` is published.
+3. More work lands on the branch. Run *Release* with `pre: pre` (or `rc`) for `0.1.0-pre.2`, and so
+   on.
+4. Run *Release* with `pre` empty. Merge the PR (`0.1.0`), then merge `release/0.1.0` into the
+   default branch: `0.1.0` is published.
+
+## Setup
+
+Secrets:
+
+- `CARGO_REGISTRY_TOKEN`: a crates.io token with `publish-new` and `publish-update`.
+- `RELEASE_PLZ_TOKEN`: a fine-grained token with *Contents* and *Pull requests*: read and write. It
+  pushes the release PR's branch and opens the PR; pushes and PRs made with the built-in
+  `GITHUB_TOKEN` don't trigger CI.
+
+`.github/workflows/release.yaml`:
+
+```yaml
+name: Release
+
+on:
+  push:
+    branches: ["**"]
+    paths: [Cargo.toml] # where the version lives
+  workflow_dispatch:
+    inputs:
+      pre:
+        description: "Pre-release label (pre, rc, ...): publishes X.Y.Z-<label>.<n>. Empty for a stable release."
+        default: pre
+        type: string
+      version:
+        description: "X.Y.Z, when you know it; empty lets release-plz choose"
+        default: ""
+        type: string
+
+jobs:
+  publish:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: retrokiller543/release-flow/publish@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cargo-registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  release-pr:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-pr-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: retrokiller543/release-flow/release-pr@v1
+        with:
+          pre: ${{ inputs.pre }}
+          version: ${{ inputs.version }}
+          github-token: ${{ secrets.RELEASE_PLZ_TOKEN }}
+```
+
+In CI, on pull requests (and pushes to the default branch):
+
+```yaml
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: retrokiller543/release-flow/check@v1
+```
+
+`release-plz.toml` is optional. The actions set the keys the flow depends on in a copy of it:
+`release_always = true` to publish, and a `pr_branch_prefix` per base branch, because release-plz
+finds its open release PRs by branch prefix alone. Settings worth knowing:
+
+- `git_tag_name = "v{{ version }}"` matches the default `tag-prefix` of `v`.
+- `git_release_type = "auto"` makes a pre-release a GitHub pre-release.
+- A workspace released in lockstep puts its crates in one `version_group`, with one changelog and
+  one tag. Exact pins of path dependencies in `[workspace.dependencies]` (`version = "=0.1.0"`)
+  move with the version.
+
+## Actions
+
+| Action | Runs on | Does |
+| --- | --- | --- |
+| `release-pr` | `workflow_dispatch` | Opens the release PR into the current branch and sets its exact version. Inputs: `pre`, `version`, `github-token`. |
+| `publish` | `push` | Publishes when the push changed the version. Inputs: `github-token`, `cargo-registry-token`. |
+| `check` | `pull_request`, `push` | Fails when the default branch would hold a pre-release. |
+
+All three also take `manifest` (`Cargo.toml`), `default-branch`, and where relevant `changelog`
+(`CHANGELOG.md`), `config`, `tag-prefix` (`v`) and `release-plz-version`. See each `action.yml`.
+
+The actions build a small Go helper from this repository (`main.go`), which reads and sets
+versions, picks the next pre-release, pins workspace dependencies, folds changelogs and edits the
+release-plz config. `go test ./...` runs its tests.
+
+## Versions
+
+Use `@v1`, which moves with every compatible release, or pin a `v1.x.y` tag or a commit.
+
+## License
+
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

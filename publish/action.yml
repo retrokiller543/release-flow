@@ -1,0 +1,151 @@
+name: release-flow publish
+description: >-
+  Publish with release-plz when a push changes the version: a pre-release from any branch but the
+  default one, a stable version from the default branch only.
+author: retrokiller543
+
+inputs:
+  github-token:
+    description: Creates the tag and the GitHub release; the built-in GITHUB_TOKEN with contents write.
+    required: true
+  cargo-registry-token:
+    description: The crates.io token.
+    required: true
+  manifest:
+    description: The root Cargo.toml.
+    default: Cargo.toml
+  changelog:
+    description: The changelog whose section becomes a GitHub release's notes when release-plz didn't create it.
+    default: CHANGELOG.md
+  config:
+    description: The release-plz config. Empty uses release-plz.toml or .release-plz.toml if present.
+    default: ""
+  tag-prefix:
+    description: What comes before the version in a release tag, as in release-plz's git_tag_name.
+    default: v
+  default-branch:
+    description: The branch that only holds stable versions.
+    default: ${{ github.event.repository.default_branch }}
+  github-release:
+    description: Make sure the tag has a GitHub release, creating one release-plz didn't.
+    default: "true"
+  release-plz-version:
+    description: The release-plz version to install.
+    default: "0.4.3"
+
+outputs:
+  published:
+    description: Whether this push published a version.
+    value: ${{ steps.decide.outputs.publish }}
+  version:
+    description: The version on the branch after this push.
+    value: ${{ steps.decide.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/../go.mod
+        cache-dependency-path: ${{ github.action_path }}/../go.sum
+
+    - name: Build the release-flow helper
+      shell: bash
+      run: go build -C "$GITHUB_ACTION_PATH/.." -o "$RUNNER_TEMP/release-flow" .
+
+    # Only a push that changes the version publishes, so an ordinary push right after a release
+    # never publishes that release's version with its own contents.
+    - name: Did this push change the version?
+      id: decide
+      shell: bash
+      env:
+        BEFORE: ${{ github.event.before }}
+        MANIFEST: ${{ inputs.manifest }}
+        DEFAULT_BRANCH: ${{ inputs.default-branch }}
+      run: |
+        set -euo pipefail
+        rf=$RUNNER_TEMP/release-flow
+        if [ "$GITHUB_EVENT_NAME" != push ] || [[ "$GITHUB_REF" != refs/heads/* ]]; then
+          echo "::error::publish runs on pushes to branches, not $GITHUB_EVENT_NAME on $GITHUB_REF"; exit 1
+        fi
+        now=$("$rf" version "$MANIFEST")
+        echo "version=$now" >> "$GITHUB_OUTPUT"
+        skip() { echo "::notice::$1"; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
+        if [[ "$BEFORE" =~ ^0*$ ]]; then
+          skip "a new branch; only a push that changes the version publishes"
+        fi
+        if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+          git fetch --quiet --depth=1 origin "$BEFORE" || skip "the commit before this push ($BEFORE) is unknown; not publishing"
+        fi
+        git show "$BEFORE:$MANIFEST" > "$RUNNER_TEMP/before.toml"
+        was=$("$rf" version "$RUNNER_TEMP/before.toml")
+
+        if [ "$now" = "$was" ]; then
+          skip "this push leaves the version at $now; nothing to publish"
+        fi
+        if [ "$now" = 0.0.0 ]; then
+          skip "0.0.0 is never released"
+        fi
+        if [ "$("$rf" newer "$was" "$now")" != true ]; then
+          echo "::warning::the version went from $was to $now; not publishing"
+          echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0
+        fi
+        if [[ "$now" == *-* ]]; then
+          if [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ]; then
+            echo "::error::$DEFAULT_BRANCH holds the pre-release $now; pre-releases publish from other branches"; exit 1
+          fi
+          echo "pre=true" >> "$GITHUB_OUTPUT"
+        elif [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; then
+          skip "$now publishes when $GITHUB_REF_NAME merges into $DEFAULT_BRANCH"
+        fi
+        echo "publish=true" >> "$GITHUB_OUTPUT"
+
+    - if: steps.decide.outputs.publish == 'true'
+      uses: taiki-e/install-action@v2
+      with:
+        tool: release-plz@${{ inputs.release-plz-version }}
+
+    # The version check above decides; release_always lets release-plz publish any commit. A rerun
+    # skips what is already on crates.io and publishes the rest.
+    - name: Publish
+      if: steps.decide.outputs.publish == 'true'
+      shell: bash
+      env:
+        GIT_TOKEN: ${{ inputs.github-token }}
+        CARGO_REGISTRY_TOKEN: ${{ inputs.cargo-registry-token }}
+        CONFIG: ${{ inputs.config }}
+        MANIFEST: ${{ inputs.manifest }}
+      run: |
+        set -euo pipefail
+        config=$CONFIG
+        if [ -z "$config" ]; then
+          for f in release-plz.toml .release-plz.toml; do
+            if [ -f "$f" ]; then config=$f; break; fi
+          done
+        fi
+        "$RUNNER_TEMP/release-flow" config "$config" "$RUNNER_TEMP/release-plz.toml" release_always=true
+        release-plz release --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" --git-token "$GIT_TOKEN"
+
+    - name: Make sure the GitHub release exists
+      if: steps.decide.outputs.publish == 'true' && inputs.github-release == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        VERSION: ${{ steps.decide.outputs.version }}
+        PRE: ${{ steps.decide.outputs.pre }}
+        CHANGELOG: ${{ inputs.changelog }}
+        PREFIX: ${{ inputs.tag-prefix }}
+      run: |
+        set -euo pipefail
+        tag=$PREFIX$VERSION
+        if gh release view "$tag" > /dev/null 2>&1; then
+          exit 0
+        fi
+        if ! [ -f "$CHANGELOG" ] || ! "$RUNNER_TEMP/release-flow" notes "$CHANGELOG" "$VERSION" > "$RUNNER_TEMP/notes.md"; then
+          echo "Release $tag." > "$RUNNER_TEMP/notes.md"
+        fi
+        flags=()
+        if [ "$PRE" = true ]; then flags+=(--prerelease); fi
+        gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+        echo "::notice::created the missing GitHub release $tag"

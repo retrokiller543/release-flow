@@ -1,0 +1,100 @@
+// Command release-flow is the helper of the release-flow actions (see README.md).
+//
+//	version [Cargo.toml]                      print package.version, or else
+//	                                          workspace.package.version
+//	newer <current> <next>                    print true if next has higher semver
+//	                                          precedence than current, else false
+//	final <proposed> <version> <pre> <prefix> [tag...]
+//	                                          print the version a release PR sets (see
+//	                                          finalVersion); version and pre may be empty
+//	pin <Cargo.toml> <version>                pin the path dependencies of
+//	                                          [workspace.dependencies] to =<version>
+//	fold-changelog <CHANGELOG.md> <version>   fold the version's pre-release sections into
+//	                                          its own section
+//	notes <CHANGELOG.md> <version>            print the version's changelog section
+//	config <in> <out> [key=value...]          write a release-plz config with [workspace]
+//	                                          keys set; in may be empty
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "release-flow:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: release-flow version|newer|final|pin|fold-changelog|notes|config ...")
+	}
+
+	switch cmd, rest := args[0], args[1:]; {
+	case cmd == "version" && len(rest) <= 1:
+		path := "Cargo.toml"
+		if len(rest) == 1 {
+			path = rest[0]
+		}
+		v, err := packageVersion(path)
+		if err != nil {
+			return err
+		}
+		fmt.Println(v)
+		return nil
+	case cmd == "newer" && len(rest) == 2:
+		newer, err := isNewer(rest[0], rest[1])
+		if err != nil {
+			return err
+		}
+		fmt.Println(newer)
+		return nil
+	case cmd == "final" && len(rest) >= 4:
+		v, notice, err := finalVersion(rest[0], rest[1], rest[2], rest[3], rest[4:])
+		if err != nil {
+			return err
+		}
+		if notice != "" {
+			fmt.Fprintln(os.Stderr, "::notice::"+notice)
+		}
+		fmt.Println(v)
+		return nil
+	case cmd == "pin" && len(rest) == 2:
+		return pinFile(rest[0], rest[1])
+	case cmd == "fold-changelog" && len(rest) == 2:
+		return editFile(rest[0], func(text string) (string, error) { return foldChangelog(text, rest[1]) })
+	case cmd == "notes" && len(rest) == 2:
+		text, err := os.ReadFile(rest[0])
+		if err != nil {
+			return err
+		}
+		notes, err := sectionNotes(string(text), rest[1])
+		if err != nil {
+			return err
+		}
+		fmt.Print(notes)
+		return nil
+	case cmd == "config" && len(rest) >= 2:
+		return writeConfig(rest[0], rest[1], rest[2:])
+	default:
+		return fmt.Errorf("unknown command or wrong arguments: %q", args)
+	}
+}
+
+// editFile rewrites a file in place through edit.
+func editFile(path string, edit func(string) (string, error)) error {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+
+	edited, err := edit(string(text))
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+
+	return os.WriteFile(path, []byte(edited), 0o644)
+}
