@@ -7,13 +7,13 @@
 //	final <proposed> <version> <pre> <prefix> [tag...]
 //	                                          print the version a release PR sets (see
 //	                                          finalVersion); version and pre may be empty
-//	pin <Cargo.toml> <version>                pin the path dependencies of
-//	                                          [workspace.dependencies] to =<version>
 //	fold-changelog <CHANGELOG.md> <version>   fold the version's pre-release sections into
 //	                                          its own section
 //	notes <CHANGELOG.md> <version>            print the version's changelog section
 //	config <in> <out> [key=value...]          write a release-plz config with [workspace]
 //	                                          keys set; in may be empty
+//	pr-prefix [release-plz.toml]              print the config's pr_branch_prefix, or
+//	                                          release-plz's default release-plz-
 package main
 
 import (
@@ -30,7 +30,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release-flow version|newer|final|pin|fold-changelog|notes|config ...")
+		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|notes|config|pr-prefix ...")
 	}
 
 	switch cmd, rest := args[0], args[1:]; {
@@ -62,8 +62,6 @@ func run(args []string) error {
 		}
 		fmt.Println(v)
 		return nil
-	case cmd == "pin" && len(rest) == 2:
-		return pinFile(rest[0], rest[1])
 	case cmd == "fold-changelog" && len(rest) == 2:
 		return editFile(rest[0], func(text string) (string, error) { return foldChangelog(text, rest[1]) })
 	case cmd == "notes" && len(rest) == 2:
@@ -79,6 +77,17 @@ func run(args []string) error {
 		return nil
 	case cmd == "config" && len(rest) >= 2:
 		return writeConfig(rest[0], rest[1], rest[2:])
+	case cmd == "pr-prefix" && len(rest) <= 1:
+		path := ""
+		if len(rest) == 1 {
+			path = rest[0]
+		}
+		prefix, err := configPRBranchPrefix(path)
+		if err != nil {
+			return err
+		}
+		fmt.Println(prefix)
+		return nil
 	default:
 		return fmt.Errorf("unknown command or wrong arguments: %q", args)
 	}

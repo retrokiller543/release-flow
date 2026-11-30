@@ -17,7 +17,9 @@ crate and for a workspace released in lockstep.
     stay as their history.
 
   If there is nothing new to release, the run fails.
-- **Publishing, when a push changes the version.** Merging the release PR is that push.
+- **Publishing, when a push changes the version.** Merging the release PR is that push. Pushes to
+  a release PR's own branch never publish: `publish` knows them by the config's `pr_branch_prefix`
+  (release-plz's default `release-plz-` without one).
   - A pre-release publishes from the branch it was merged into, as a GitHub pre-release. The
     branch keeps every pre-release's version commit and changelog section.
   - A stable version publishes only from the default branch: set it on the release branch, then
@@ -130,14 +132,19 @@ In CI, on pull requests (and pushes to the default branch):
 ```
 
 `release-plz.toml` is optional. The actions set the keys the flow depends on in a copy of it:
-`release_always = true` to publish, and a `pr_branch_prefix` per base branch, because release-plz
-finds its open release PRs by branch prefix alone. Settings worth knowing:
+`release_always = true` to publish, and a `pr_branch_prefix` per base branch (the configured one
+plus the branch's name), because release-plz finds its open release PRs by branch prefix alone.
+Settings worth knowing:
 
 - `git_tag_name = "v{{ version }}"` matches the default `tag-prefix` of `v`.
 - `git_release_type = "auto"` makes a pre-release a GitHub pre-release.
 - A workspace released in lockstep puts its crates in one `version_group`, with one changelog and
   one tag. Exact pins of path dependencies in `[workspace.dependencies]` (`version = "=0.1.0"`)
   move with the version.
+- Path dependencies between the crates that are only dev-dependencies should have no version
+  (`{ path = "../x" }`, not `{ workspace = true }` with an exact pin): cargo then drops them on
+  publish. With a version, cargo needs that crate on crates.io first, but release-plz orders the
+  crates by their normal dependencies only.
 - In such a workspace, give only the crate that owns the tag `git_tag_name = "v{{ version }}"`,
   and the rest a name of their own that is never created, such as
   `git_tag_name = "{{ package }}-v{{ version }}"` at the workspace level. `release-plz release`
@@ -155,8 +162,8 @@ finds its open release PRs by branch prefix alone. Settings worth knowing:
 All three also take `manifest` (`Cargo.toml`), `default-branch`, and where relevant `changelog`
 (`CHANGELOG.md`), `config`, `tag-prefix` (`v`) and `release-plz-version`. See each `action.yml`.
 
-The actions build a small Go helper from this repository (`main.go`), which reads and sets
-versions, picks the next pre-release, pins workspace dependencies, folds changelogs and edits the
+The actions build a small Go helper from this repository (`main.go`), which reads
+versions, picks the next pre-release, folds changelogs and reads and edits the
 release-plz config. `go test ./...` runs its tests.
 
 ## Versions

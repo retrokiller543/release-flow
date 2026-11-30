@@ -64,6 +64,7 @@ runs:
         BEFORE: ${{ github.event.before }}
         MANIFEST: ${{ inputs.manifest }}
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        CONFIG: ${{ inputs.config }}
       run: |
         set -euo pipefail
         rf=$RUNNER_TEMP/release-flow
@@ -73,6 +74,21 @@ runs:
         now=$("$rf" version "$MANIFEST")
         echo "version=$now" >> "$GITHUB_OUTPUT"
         skip() { echo "::notice::$1"; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
+        config=$CONFIG
+        if [ -z "$config" ]; then
+          for f in release-plz.toml .release-plz.toml; do
+            if [ -f "$f" ]; then config=$f; break; fi
+          done
+        fi
+        echo "config=$config" >> "$GITHUB_OUTPUT"
+
+        # A release PR's branch (named after the config's pr_branch_prefix) gets its version
+        # commit before the PR merges: the version publishes from where the PR merges into.
+        pr_prefix=$("$rf" pr-prefix "$config")
+        if [[ "$GITHUB_REF_NAME" == "$pr_prefix"* ]]; then
+          skip "$GITHUB_REF_NAME is a release PR's branch (pr_branch_prefix $pr_prefix); it publishes once the PR merges"
+        fi
 
         if [[ "$BEFORE" =~ ^0*$ ]]; then
           skip "a new branch; only a push that changes the version publishes"
@@ -116,17 +132,11 @@ runs:
       env:
         GIT_TOKEN: ${{ inputs.github-token }}
         CARGO_REGISTRY_TOKEN: ${{ inputs.cargo-registry-token }}
-        CONFIG: ${{ inputs.config }}
+        CONFIG: ${{ steps.decide.outputs.config }}
         MANIFEST: ${{ inputs.manifest }}
       run: |
         set -euo pipefail
-        config=$CONFIG
-        if [ -z "$config" ]; then
-          for f in release-plz.toml .release-plz.toml; do
-            if [ -f "$f" ]; then config=$f; break; fi
-          done
-        fi
-        "$RUNNER_TEMP/release-flow" config "$config" "$RUNNER_TEMP/release-plz.toml" release_always=true
+        "$RUNNER_TEMP/release-flow" config "$CONFIG" "$RUNNER_TEMP/release-plz.toml" release_always=true
         release-plz release --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" --git-token "$GIT_TOKEN"
 
     - name: Make sure the GitHub release exists

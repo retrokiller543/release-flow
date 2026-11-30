@@ -97,7 +97,9 @@ runs:
         tool: release-plz@${{ inputs.release-plz-version }}${{ inputs.semver-checks == 'true' && ',cargo-semver-checks' || '' }}
 
     # release-plz finds its open release PRs by branch prefix alone, whatever their base, so each
-    # base branch gets its own prefix: a release PR into one branch never replaces another's.
+    # base branch gets its own prefix: the config's pr_branch_prefix (release-plz's default
+    # release-plz- without one) plus the branch. A release PR into one branch never replaces
+    # another's, and publish recognises all of them by the config's prefix.
     - name: Open the release PR
       id: pr
       shell: bash
@@ -114,7 +116,7 @@ runs:
             if [ -f "$f" ]; then config=$f; break; fi
           done
         fi
-        prefix="release-plz-${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}-"
+        prefix="$("$rf" pr-prefix "$config")${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}-"
         "$rf" config "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"
         before=$("$rf" version "$MANIFEST")
 
@@ -161,10 +163,10 @@ runs:
           echo "::error::$final is not newer than $BEFORE, the version on $GITHUB_REF_NAME"; false
         fi
 
+        # release-plz sets the version, the version requirements on it (such as a lockstep
+        # workspace's =x.y.z pins), Cargo.lock and the changelog section's title.
         if [ "$final" != "$proposed" ]; then
           release-plz set-version "$final" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
-          "$rf" pin "$MANIFEST" "$final"
-          cargo update --workspace --manifest-path "$MANIFEST"
         fi
         if [ -z "$PRE" ] && [ -f "$CHANGELOG" ]; then
           "$rf" fold-changelog "$CHANGELOG" "$final"

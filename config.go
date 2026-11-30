@@ -107,3 +107,50 @@ func writeConfig(in, out string, pairs []string) error {
 
 	return os.WriteFile(out, []byte(config), 0o644)
 }
+
+// defaultPRBranchPrefix is release-plz's own default for pr_branch_prefix.
+const defaultPRBranchPrefix = "release-plz-"
+
+// prBranchPrefix returns the pr_branch_prefix a release-plz config sets in its [workspace] table,
+// or release-plz's default when it sets none. The release PRs' branches start with it, so the
+// actions name them after it and never publish from a branch that starts with it.
+func prBranchPrefix(text string) (string, error) {
+	var config struct {
+		Workspace map[string]any `toml:"workspace"`
+	}
+	if _, err := toml.Decode(text, &config); err != nil {
+		return "", err
+	}
+
+	value, ok := config.Workspace["pr_branch_prefix"]
+	if !ok {
+		return defaultPRBranchPrefix, nil
+	}
+
+	prefix, ok := value.(string)
+	if !ok || prefix == "" {
+		return "", fmt.Errorf("pr_branch_prefix must be a non-empty string, not %v", value)
+	}
+
+	return prefix, nil
+}
+
+// configPRBranchPrefix reads prBranchPrefix from the config at path, or gives the default when
+// path is empty (no config).
+func configPRBranchPrefix(path string) (string, error) {
+	if path == "" {
+		return defaultPRBranchPrefix, nil
+	}
+
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+
+	prefix, err := prBranchPrefix(string(text))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+
+	return prefix, nil
+}

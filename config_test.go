@@ -57,3 +57,43 @@ func TestRunRejectsUnknownCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestPRBranchPrefix(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{name: "the configured prefix", in: "[workspace]\npr_branch_prefix = \"rel-\"\n", want: "rel-"},
+		{name: "the default without the key", in: "[workspace]\nrelease_always = true\n", want: "release-plz-"},
+		{name: "the default without a workspace table", in: "[[package]]\nname = \"a\"\n", want: "release-plz-"},
+		{name: "the default for an empty config", in: "", want: "release-plz-"},
+		{name: "a package's key is not the workspace's", in: "[[package]]\nname = \"a\"\npr_branch_prefix = \"x-\"\n", want: "release-plz-"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := prBranchPrefix(tc.in)
+			if err != nil || got != tc.want {
+				t.Fatalf("prBranchPrefix(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+			}
+		})
+	}
+
+	for _, in := range []string{"[workspace]\npr_branch_prefix = \"\"\n", "[workspace]\npr_branch_prefix = 1\n", "[workspace\n"} {
+		if got, err := prBranchPrefix(in); err == nil {
+			t.Errorf("prBranchPrefix(%q) = %q; want an error", in, got)
+		}
+	}
+}
+
+func TestConfigPRBranchPrefix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "release-plz.toml")
+	if err := os.WriteFile(path, []byte("[workspace]\npr_branch_prefix = \"rel-\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := configPRBranchPrefix(path); err != nil || got != "rel-" {
+		t.Errorf("configPRBranchPrefix(file) = %q, %v; want rel-", got, err)
+	}
+	if got, err := configPRBranchPrefix(""); err != nil || got != "release-plz-" {
+		t.Errorf("configPRBranchPrefix(\"\") = %q, %v; want release-plz-", got, err)
+	}
+	if _, err := configPRBranchPrefix(filepath.Join(t.TempDir(), "missing.toml")); err == nil {
+		t.Error("configPRBranchPrefix(missing file) succeeded")
+	}
+}
