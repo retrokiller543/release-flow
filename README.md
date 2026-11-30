@@ -40,8 +40,10 @@ Name a release branch after what the release is about, not its version: `release
 cut. Each release gets its own branch, which is done once its stable version reaches the default
 branch.
 
-Merge a release branch into the default branch **as a merge commit**. A squash would drop the
-pre-release commits and tags from the default branch's history.
+Merge pull requests, release branches included, by squash (or rebase), never with a merge
+commit. The pre-releases stay in the history through their tags, which keep their commits; the
+stable release PR has already folded their changelog sections, so the squash brings the final
+changelog and version to the default branch.
 
 ## Example: a first release
 
@@ -50,8 +52,8 @@ pre-release commits and tags from the default branch's history.
    opens: `0.1.0-pre.1` is published.
 3. More work lands on the branch. Run *Release* with `pre: pre` for `0.1.0-pre.2`, and so on, and
    with `pre: rc` once a build could ship as is.
-4. Run *Release* with `pre` empty. Merge the PR (`0.1.0`), then merge `release/stable-api` into
-   the default branch: `0.1.0` is published.
+4. Run *Release* with `pre` empty. Merge the PR (`0.1.0`), then squash-merge `release/stable-api`
+   into the default branch: `0.1.0` is published.
 
 ## Setup
 
