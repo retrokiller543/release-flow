@@ -90,6 +90,63 @@ func TestFoldChangelogWithoutTheSection(t *testing.T) {
 	}
 }
 
+func TestGraduateChangelog(t *testing.T) {
+	const date = "2026-12-05"
+
+	for _, tc := range []struct {
+		name, in, want string
+	}{
+		{
+			name: "a merge without new commits gets a section under Unreleased",
+			in:   head + rc2 + rc1 + old,
+			want: head + "## [0.2.0] - 2026-12-05\n\n" +
+				"Includes the changes of 0.2.0-rc.1, 0.2.0-rc.2.\n\n" +
+				"### Fixed\n\n" +
+				"- *(schema)* second fix ([#21](https://example.com/21))\n" +
+				"- *(cli)* shared fix\n\n" +
+				"### Added\n\n" +
+				"- *(diff)* new feature ([#20](https://example.com/20))\n" +
+				"  continued on a second line\n\n" +
+				rc2 + rc1 + old,
+		},
+		{
+			name: "the section release-plz wrote is kept and folded",
+			in:   head + "## [0.2.0] - 2026-12-04\n\n### Fixed\n\n- last fix\n\n" + rc1 + old,
+			want: head + "## [0.2.0] - 2026-12-04\n\n" +
+				"Includes the changes of 0.2.0-rc.1.\n\n" +
+				"### Fixed\n\n" +
+				"- last fix\n" +
+				"- *(cli)* shared fix\n\n" +
+				"### Added\n\n" +
+				"- *(diff)* new feature ([#20](https://example.com/20))\n" +
+				"  continued on a second line\n\n" +
+				rc1 + old,
+		},
+		{
+			name: "without Unreleased the section goes first",
+			in:   "# Changelog\n\n" + rc1,
+			want: "# Changelog\n\n## [0.2.0] - 2026-12-05\n\n" +
+				"Includes the changes of 0.2.0-rc.1.\n\n" +
+				"### Added\n\n" +
+				"- *(diff)* new feature ([#20](https://example.com/20))\n" +
+				"  continued on a second line\n\n" +
+				"### Fixed\n\n" +
+				"- *(cli)* shared fix\n\n" +
+				strings.TrimSuffix(rc1, "\n"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := graduateChangelog(tc.in, "0.2.0", date)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSectionNotes(t *testing.T) {
 	got, err := sectionNotes(head+rc2+rc1+old, "0.2.0-rc.1")
 	want := "### Added\n\n" +

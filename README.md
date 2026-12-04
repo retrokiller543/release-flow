@@ -22,11 +22,15 @@ crate and for a workspace released in lockstep.
   (release-plz's default `release-plz-` without one).
   - A pre-release publishes from the branch it was merged into, as a GitHub pre-release. The
     branch keeps every pre-release's version commit and changelog section.
-  - A stable version publishes only from the default branch: set it on the release branch, then
-    merge the branch into the default branch.
-  - The default branch never holds a pre-release: `check` fails a pull request that would bring
-    one, and `publish` refuses one. A stable release PR can also be opened straight into the
-    default branch, for a quick patch.
+  - A stable version publishes only from the default branch. Merge a release branch into it as it
+    is, at its last pre-release: `publish` then does what a stable release PR would. release-plz
+    writes the changelog of the commits since that pre-release, the version becomes its stable
+    `X.Y.Z`, and the pre-releases' changelog sections are folded into its section. That commit
+    (`chore: release <version>`) goes onto the default branch and is published. A stable release
+    PR can still be merged on the release branch first, or opened straight into the default
+    branch for a quick patch.
+  - The default branch holds a pre-release only for the push that merges it. `check` says on the
+    pull request which stable version merging it releases.
 - **Only releases start a run.** The example workflow below triggers on pushes to the default
   branch and `release/**` only, and on a release branch runs `publish` only for a release PR's
   squash commit, which keeps the PR's `chore: release <version>` title. Changing `Cargo.toml`
@@ -45,9 +49,9 @@ cut. Each release gets its own branch, which is done once its stable version rea
 branch.
 
 Merge pull requests, release branches included, by squash (or rebase), never with a merge
-commit. The pre-releases stay in the history through their tags, which keep their commits; the
-stable release PR has already folded their changelog sections, so the squash brings the final
-changelog and version to the default branch.
+commit. The pre-releases stay in the history through their tags, which keep their commits, and
+their changelog sections are folded into the stable version's when the branch reaches the default
+branch.
 
 ## Example: a first release
 
@@ -56,8 +60,7 @@ changelog and version to the default branch.
    opens: `0.1.0-pre.1` is published.
 3. More work lands on the branch. Run *Release* with `pre: pre` for `0.1.0-pre.2`, and so on, and
    with `pre: rc` once a build could ship as is.
-4. Run *Release* with `pre` empty. Merge the PR (`0.1.0`), then squash-merge `release/stable-api`
-   into the default branch: `0.1.0` is published.
+4. Squash-merge `release/stable-api` into the default branch: `0.1.0` is set there and published.
 
 ## Setup
 
@@ -67,6 +70,10 @@ Secrets:
 - `RELEASE_PLZ_TOKEN`: a fine-grained token with *Contents* and *Pull requests*: read and write. It
   pushes the release PR's branch and opens the PR; pushes and PRs made with the built-in
   `GITHUB_TOKEN` don't trigger CI.
+
+`publish` pushes the stable version's commit to the default branch with the `github-token` it is
+given (the built-in `GITHUB_TOKEN` with *Contents: write* in the example). If the default branch is
+protected, let that token push to it.
 
 `.github/workflows/release.yaml`:
 
@@ -168,8 +175,8 @@ Settings worth knowing:
 | Action | Runs on | Does |
 | --- | --- | --- |
 | `release-pr` | `workflow_dispatch` | Opens the release PR into the current branch and sets its exact version. Inputs: `pre`, `version`, `github-token`. |
-| `publish` | `push` | Publishes when the push changed the version. Inputs: `github-token`, `cargo-registry-token`. |
-| `check` | `pull_request`, `push` | Fails when the default branch would hold a pre-release. |
+| `publish` | `push` | Publishes when the push changed the version; a pre-release merged into the default branch is released as its stable version. Inputs: `github-token`, `cargo-registry-token`, `semver-checks`. |
+| `check` | `pull_request`, `push` | Fails when the version into the default branch is not `X.Y.Z` or `X.Y.Z-<pre>`, and says which stable version a pre-release becomes. |
 
 All three also take `manifest` (`Cargo.toml`), `default-branch`, and where relevant `changelog`
 (`CHANGELOG.md`), `config`, `tag-prefix` (`v`) and `release-plz-version`. See each `action.yml`.

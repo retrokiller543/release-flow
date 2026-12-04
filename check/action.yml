@@ -1,7 +1,8 @@
 name: release-flow check
 description: >-
-  Fail when the default branch would hold anything but a stable X.Y.Z version: on pull requests
-  into it and on pushes to it. Does nothing for other branches.
+  On pull requests into the default branch and pushes to it, fail when the version is not X.Y.Z
+  or X.Y.Z-<pre>, and say what a pre-release becomes: merged into the default branch, it is
+  released as its stable X.Y.Z (see publish). Does nothing for other branches.
 author: retrokiller543
 
 inputs:
@@ -9,7 +10,7 @@ inputs:
     description: The root Cargo.toml.
     default: Cargo.toml
   default-branch:
-    description: The branch that only holds stable versions.
+    description: The branch stable versions publish from.
     default: ${{ github.event.repository.default_branch }}
 
 runs:
@@ -39,6 +40,10 @@ runs:
           echo "::notice::$target may hold pre-release versions"; exit 0
         fi
         version=$("$RUNNER_TEMP/release-flow" version "$MANIFEST")
-        if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-          echo "::error::$version is not a stable version; $DEFAULT_BRANCH only holds versions like 0.1.0"; exit 1
+        core='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+        if [[ "$version" =~ ^$core-[0-9A-Za-z.-]+$ ]]; then
+          echo "::notice::$version is a pre-release; merged into $DEFAULT_BRANCH, it is released as ${version%%-*}"; exit 0
+        fi
+        if ! [[ "$version" =~ ^$core$ ]]; then
+          echo "::error::$version is not a version like 0.1.0 or 0.1.0-rc.1"; exit 1
         fi

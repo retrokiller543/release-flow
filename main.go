@@ -9,6 +9,9 @@
 //	                                          finalVersion); version and pre may be empty
 //	fold-changelog <CHANGELOG.md> <version>   fold the version's pre-release sections into
 //	                                          its own section
+//	graduate-changelog <CHANGELOG.md> <version> <date>
+//	                                          make sure the stable version has a section
+//	                                          (dated date), then fold its pre-releases into it
 //	notes <CHANGELOG.md> <version>            print the version's changelog section
 //	config <in> <out> [key=value...]          write a release-plz config with [workspace]
 //	                                          keys set; in may be empty
@@ -30,7 +33,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|notes|config|pr-prefix ...")
+		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|notes|config|pr-prefix ...")
 	}
 
 	switch cmd, rest := args[0], args[1:]; {
@@ -64,6 +67,8 @@ func run(args []string) error {
 		return nil
 	case cmd == "fold-changelog" && len(rest) == 2:
 		return editFile(rest[0], func(text string) (string, error) { return foldChangelog(text, rest[1]) })
+	case cmd == "graduate-changelog" && len(rest) == 3:
+		return editFile(rest[0], func(text string) (string, error) { return graduateChangelog(text, rest[1], rest[2]) })
 	case cmd == "notes" && len(rest) == 2:
 		text, err := os.ReadFile(rest[0])
 		if err != nil {
