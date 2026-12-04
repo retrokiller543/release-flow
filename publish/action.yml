@@ -122,10 +122,29 @@ runs:
             # A release branch merged into the default branch: its pre-release becomes the stable
             # version, which the next step sets and commits, and this run publishes.
             stable=${now%%-*}
-            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$PREFIX$stable" > /dev/null 2>&1; then
-              echo "::error::$DEFAULT_BRANCH received $now, but $PREFIX$stable is already released"; exit 1
+            tag=$PREFIX$stable
+            remote="https://x-access-token:$GH_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
+
+            # A rerun of this push after a failed publish: the stable version's commit is already
+            # on the default branch, after this push. Publish that commit again; release-plz skips
+            # what is already on crates.io.
+            git fetch --quiet "$remote" "$DEFAULT_BRANCH"
+            resume=""
+            while read -r commit; do
+              if [ -n "$commit" ] && git show "$commit:$MANIFEST" > "$RUNNER_TEMP/released.toml" &&
+                [ "$("$rf" version "$RUNNER_TEMP/released.toml")" = "$stable" ]; then
+                resume=$commit; break
+              fi
+            done < <(git log --format=%H --fixed-strings --grep="chore: release $tag" "$GITHUB_SHA..FETCH_HEAD")
+
+            # The stable tag may only point at that commit; any other is an unrelated release.
+            tagged=$(git ls-remote --tags "$remote" "refs/tags/$tag" "refs/tags/$tag^{}" | awk '{ sha = $1 } END { print sha }')
+            if [ -n "$tagged" ] && [ "$tagged" != "$resume" ]; then
+              echo "::error::$DEFAULT_BRANCH received $now, but $tag is already released"; exit 1
             fi
+
             echo "graduate=$stable" >> "$GITHUB_OUTPUT"
+            echo "resume=$resume" >> "$GITHUB_OUTPUT"
           else
             echo "pre=true" >> "$GITHUB_OUTPUT"
           fi
@@ -150,6 +169,7 @@ runs:
       env:
         GIT_TOKEN: ${{ inputs.github-token }}
         STABLE: ${{ steps.decide.outputs.graduate }}
+        RESUME: ${{ steps.decide.outputs.resume }}
         CONFIG: ${{ steps.decide.outputs.config }}
         MANIFEST: ${{ inputs.manifest }}
         CHANGELOG: ${{ inputs.changelog }}
@@ -158,6 +178,16 @@ runs:
       run: |
         set -euo pipefail
         rf=$RUNNER_TEMP/release-flow
+        if [ -n "$RESUME" ]; then
+          git checkout --quiet -B "$GITHUB_REF_NAME" "$RESUME"
+          {
+            echo "sha=$RESUME"
+            echo "version=$STABLE"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::$STABLE was set in $(git rev-parse --short HEAD) by an earlier run of this push; publishing it again"
+          exit 0
+        fi
+
         "$rf" config "$CONFIG" "$RUNNER_TEMP/release-plz.toml"
         before=$("$rf" version "$MANIFEST")
 

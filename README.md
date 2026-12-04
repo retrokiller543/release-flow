@@ -39,7 +39,8 @@ crate and for a workspace released in lockstep.
   first release PR takes the first version from `version`.
 
 A failed publish can be rerun: release-plz skips the crates already on crates.io, and `publish`
-creates the GitHub release if it is missing.
+creates the GitHub release if it is missing. Rerunning a pre-release's merge into the default
+branch finds the stable version's commit that the first run pushed and publishes that again.
 
 ## Release branches
 
