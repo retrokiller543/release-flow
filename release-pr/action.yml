@@ -34,7 +34,7 @@ inputs:
     description: What comes before the version in a release tag, as in release-plz's git_tag_name.
     default: v
   default-branch:
-    description: The branch that only holds stable versions.
+    description: The branch stable versions publish from.
     default: ${{ github.event.repository.default_branch }}
   release-plz-version:
     description: The release-plz version to install.
@@ -69,7 +69,7 @@ runs:
           echo "::error::run this on a branch, not $GITHUB_REF"; exit 1
         fi
         if [ -n "$PRE" ] && [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ]; then
-          echo "::error::$DEFAULT_BRANCH only holds stable versions; open pre-releases on another branch"; exit 1
+          echo "::error::$DEFAULT_BRANCH only releases stable versions; open pre-releases on another branch"; exit 1
         fi
         if [ -n "$PRE" ] && ! [[ "$PRE" =~ ^[a-z]+$ ]]; then
           echo "::error::'$PRE' is not a pre-release label like pre or rc"; exit 1

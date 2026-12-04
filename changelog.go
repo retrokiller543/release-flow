@@ -129,6 +129,34 @@ func foldChangelog(text, version string) (string, error) {
 	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n", nil
 }
 
+// graduateChangelog prepares the changelog of a pre-release that is merged into the default branch
+// as its stable version. release-plz has written a `## [<version>]` section from the commits since
+// the last pre-release, unless there were none; then one is inserted under `## [Unreleased]`,
+// dated date. The version's pre-release sections are then folded into it.
+func graduateChangelog(text, version, date string) (string, error) {
+	head, sections := splitSections(strings.Split(text, "\n"))
+	stable := regexp.MustCompile(`^## \[` + regexp.QuoteMeta(version) + `\]`)
+
+	if !slices.ContainsFunc(sections, func(s section) bool { return stable.MatchString(s.header) }) {
+		at := 0
+		if len(sections) > 0 && strings.HasPrefix(sections[0].header, "## [Unreleased]") {
+			at = 1
+		}
+
+		added := section{header: "## [" + version + "] - " + date, body: []string{"", noChanges, ""}}
+		sections = slices.Insert(sections, at, added)
+
+		out := head
+		for _, s := range sections {
+			out = append(append(out, s.header), s.body...)
+		}
+
+		text = strings.Join(out, "\n")
+	}
+
+	return foldChangelog(text, version)
+}
+
 // sectionNotes returns the body of the `## [<version>]` section, trimmed, as the notes of its
 // GitHub release.
 func sectionNotes(text, version string) (string, error) {
