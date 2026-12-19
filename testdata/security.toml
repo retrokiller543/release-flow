@@ -1,0 +1,37 @@
+# Releases run through retrokiller543/release-flow (.github/workflows/release.yml): a release PR
+# by hand on any branch, publishing when a push changes the version. Pre-releases publish from a
+# release branch (release/<topic>). A stable version publishes from master: running Release there,
+# or merging a release branch into master, which sets it there from the last pre-release.
+#
+# upwell-security and upwell-security-core are released in lockstep: they share
+# `[workspace.package] version`, and the facade re-exports core.
+#
+# The changelog is generated: release-plz writes each version's section from the conventional
+# commits (the squash-merged PR titles) of both crates into the facade's CHANGELOG.md.
+
+[workspace]
+# The next version also follows the public API: cargo-semver-checks against the last published
+# version turns a breaking change into a major bump (a minor one while 0.x).
+semver_check = true
+pr_labels = ["release"]
+# Never created: only upwell-security owns a tag (see below), so a rerun of a partial publish
+# still asks crates.io about core instead of skipping it on a shared tag.
+git_tag_name = "{{ package }}-v{{ version }}"
+git_release_type = "auto"
+changelog_update = false
+
+[[package]]
+name = "upwell-security"
+version_group = "upwell-security"
+git_tag_name = "v{{ version }}"
+# Named after the tag. release-plz's default in a workspace is `{{ package }}-v{{ version }}`.
+git_release_name = "v{{ version }}"
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = ["upwell-security-core"]
+
+[[package]]
+name = "upwell-security-core"
+version_group = "upwell-security"
+git_tag_enable = false
+git_release_enable = false

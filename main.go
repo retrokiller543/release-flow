@@ -13,8 +13,17 @@
 //	                                          make sure the stable version has a section
 //	                                          (dated date), then fold its pre-releases into it
 //	notes <CHANGELOG.md> <version>            print the version's changelog section
-//	config <in> <out> [key=value...]          write a release-plz config with [workspace]
-//	                                          keys set; in may be empty
+//	config [--package <name>] <in> <out> [key=value...]
+//	                                          write a release-plz config with [workspace]
+//	                                          keys set; in may be empty. With --package the
+//	                                          config releases only that package (release =
+//	                                          false elsewhere, git_tag_name and
+//	                                          git_release_name set when unset); a second run
+//	                                          changes nothing
+//	tag-prefix <config> <package>             print the package's tag prefix: git_tag_name
+//	                                          of its [[package]] block, else of [workspace],
+//	                                          else <package>-v, without the closing version;
+//	                                          config may be empty
 //	members <Cargo.toml>                      list the workspace's packages, one per line:
 //	                                          name, version, publish (true/false), manifest
 //	                                          (tab separated); a member's Cargo.toml works
@@ -41,7 +50,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|notes|config|members|package|version-at|pr-prefix ...")
+		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|notes|config|tag-prefix|members|package|version-at|pr-prefix ...")
 	}
 
 	switch cmd, rest := args[0], args[1:]; {
@@ -89,7 +98,21 @@ func run(args []string) error {
 		fmt.Print(notes)
 		return nil
 	case cmd == "config" && len(rest) >= 2:
-		return writeConfig(rest[0], rest[1], rest[2:])
+		pkg := ""
+		if rest[0] == "--package" {
+			if len(rest) < 4 {
+				return fmt.Errorf("usage: release-flow config [--package <name>] <in> <out> [key=value...]")
+			}
+			pkg, rest = rest[1], rest[2:]
+		}
+		return writePackageConfig(rest[0], rest[1], pkg, rest[2:])
+	case cmd == "tag-prefix" && len(rest) == 2:
+		prefix, err := configTagPrefix(rest[0], rest[1])
+		if err != nil {
+			return err
+		}
+		fmt.Println(prefix)
+		return nil
 	case cmd == "members" && len(rest) == 1:
 		members, err := workspaceMembers(rest[0])
 		if err != nil {

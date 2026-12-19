@@ -1,0 +1,46 @@
+# Releases run through retrokiller543/release-flow (.github/workflows/release.yaml): a release PR
+# by hand on any branch, publishing when a push changes the version. Pre-releases publish from a
+# release branch (release/stable-api). A stable version publishes when the release branch is
+# merged into master, which sets it there from the last pre-release.
+#
+# aquifer, aquifer-macros and aquifer-value are released in lockstep: they share
+# `[workspace.package] version`, and `[workspace.dependencies]` pins the companion crates to it
+# exactly (`=x.y.z`), because the derive emits paths into aquifer's hidden `__private` API and
+# aquifer re-exports aquifer-value's types. The release PR moves those pins with the version.
+#
+# The changelog is generated: release-plz writes each version's section from the conventional
+# commits (the squash-merged PR titles) of all three crates into aquifer's CHANGELOG.md.
+
+[workspace]
+# The next version also follows the public API: cargo-semver-checks against the last published
+# version turns a breaking change into a major bump (a minor one while 0.x). It skips the
+# proc-macro crate, so a breaking change to the derive syntax needs a `!` commit.
+semver_check = true
+pr_labels = ["release"]
+# Never created: only aquifer owns a tag (see below), so a rerun of a partial publish still asks
+# crates.io about the companion crates instead of skipping them on a shared tag.
+git_tag_name = "{{ package }}-v{{ version }}"
+git_release_type = "auto"
+changelog_update = false
+
+[[package]]
+name = "aquifer"
+version_group = "aquifer"
+git_tag_name = "v{{ version }}"
+# Named after the tag. release-plz's default in a workspace is `{{ package }}-v{{ version }}`.
+git_release_name = "v{{ version }}"
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = ["aquifer-macros", "aquifer-value"]
+
+[[package]]
+name = "aquifer-macros"
+version_group = "aquifer"
+git_tag_enable = false
+git_release_enable = false
+
+[[package]]
+name = "aquifer-value"
+version_group = "aquifer"
+git_tag_enable = false
+git_release_enable = false
