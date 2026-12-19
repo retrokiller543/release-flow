@@ -150,7 +150,7 @@ looping over all crates (one failure hides the rest).
   `.github/workflows/release.yml`, `.github/release-plz/*` or a root `release-plz.toml`,
   `CONTRIBUTING.md`; done when: the workflow passes `package`, pins release-flow to the PR's SHA
   until v1.2.0 is tagged, and actionlint passes.
-- [ ] **Review**
+- [x] **Review**
 
 ## Real-Actions checks (cannot be unit-tested)
 
