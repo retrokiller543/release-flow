@@ -3,7 +3,8 @@
 GitHub Actions for releasing Rust crates to crates.io with
 [release-plz](https://release-plz.dev), with pre-releases (`0.1.0-pre.1`, `0.1.0-rc.2`) that are
 tried out on a branch before the stable version reaches the default branch. They work for a single
-crate and for a workspace released in lockstep.
+crate, for a workspace released in lockstep, and for a workspace whose crates release independently,
+one `package` at a time.
 
 ## The flow
 
@@ -26,14 +27,16 @@ crate and for a workspace released in lockstep.
     is, at its last pre-release: `publish` then does what a stable release PR would. release-plz
     writes the changelog of the commits since that pre-release, the version becomes its stable
     `X.Y.Z`, and the pre-releases' changelog sections are folded into its section. That commit
-    (`chore: release <version>`) goes onto the default branch and is published. A stable release
+    (`chore: release <version>`, or `chore: release <package>-v<version>` for one package of a
+    workspace) goes onto the default branch and is published. A stable release
     PR can still be merged on the release branch first, or opened straight into the default
     branch for a quick patch.
   - The default branch holds a pre-release only for the push that merges it. `check` says on the
     pull request which stable version merging it releases.
 - **Only releases start a run.** The example workflow below triggers on pushes to the default
   branch and `release/**` only, and on a release branch runs `publish` only for a release PR's
-  squash commit, which keeps the PR's `chore: release <version>` title. Changing `Cargo.toml`
+  squash commit, which keeps the PR's `chore: release <version>` (or `chore: release
+  <package>-v<version>`) title. Changing `Cargo.toml`
   anywhere else (a new dependency, say) starts no job. Keep that title when merging a release PR.
 - **`0.0.0` means never released.** Start a new project at `0.0.0`; it is never published, and the
   first release PR takes the first version from `version`.
@@ -171,16 +174,128 @@ Settings worth knowing:
   skips a crate whose tag exists before it asks crates.io, so with one shared name, rerunning a
   partial publish would skip the crates that were still missing.
 
+## Workspaces whose crates release independently
+
+When a workspace's crates have their own versions, changelogs and tags, give `package` to
+`release-pr`, `publish` and `check`: each run then releases that one crate and nothing else. Without
+`package` the actions release the whole project, as above.
+
+One root `release-plz.toml` is enough, or none. For the chosen package release-flow writes the
+one-crate config in its copy: `[workspace] release = false`, and `release = true` plus the tag and
+release names on the package.
+
+- **Tags and names.** Tags are `<package>-vX.Y.Z`. Release-PR branches are
+  `<pr prefix><branch>/<package>/<timestamp>` and the PR title is
+  `chore: release <package>-vX.Y.Z`. Leave `tag-prefix` empty: it is then the config's
+  `git_tag_name` prefix for the package, or `<package>-v`.
+- **Hand-written changelogs** (`changelog_update = false`). The release PR moves `## [Unreleased]`
+  into `## [X.Y.Z] - <date>` in the package's `CHANGELOG.md`; a stable release folds in the
+  sections of its pre-releases.
+- **First release.** A crate at `0.0.0` needs `version`. release-flow opens that PR itself, as
+  release-plz has nothing to propose, and without the config's `pr_labels` and `pr_draft`.
+  New crates must start at `0.0.0`: one added at another version is skipped with a warning.
+- **What is skipped or refused.** A member with `publish = false` is skipped. A member that
+  inherits the workspace version (`version.workspace = true`) is an error with `package`: use
+  lockstep, without `package`, for those. A `manifest` must be a relative path.
+- **Graduation.** Crates graduating from the same push race to push to the default branch; the
+  push is retried (up to 3 times) on the fresh head.
+
+A workflow with a hand-kept list of crates. The release PR takes the crate as a free-text input;
+`publish` runs once per crate, one at a time, and a crate with no version change does nothing:
+
+```yaml
+name: Release
+
+on:
+  push:
+    branches: [master, "release/**"]
+    paths: ["**/Cargo.toml"] # where the versions live
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "The crate to release"
+        type: string
+      pre:
+        description: "Pre-release label (pre, rc, ...). Empty for a stable release."
+        default: pre
+        type: string
+      version:
+        description: "X.Y.Z, when you know it; empty lets release-plz choose"
+        default: ""
+        type: string
+
+jobs:
+  publish:
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref_name == github.event.repository.default_branch ||
+       startsWith(github.event.head_commit.message, 'chore: release '))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        package: [crate-a, crate-b] # every crate that releases on its own
+    concurrency:
+      group: publish-${{ matrix.package }}-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: retrokiller543/release-flow/publish@v1
+        with:
+          package: ${{ matrix.package }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cargo-registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  release-pr:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-pr-${{ inputs.package }}-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: retrokiller543/release-flow/release-pr@v1
+        with:
+          package: ${{ inputs.package }}
+          pre: ${{ inputs.pre }}
+          version: ${{ inputs.version }}
+          github-token: ${{ secrets.RELEASE_PLZ_TOKEN }}
+```
+
+`check` takes `package` too, and the same job runs it for each crate in a matrix. Without `package`
+it checks the root's version or, in a virtual workspace, every publishable member's.
+
 ## Actions
 
 | Action | Runs on | Does |
 | --- | --- | --- |
-| `release-pr` | `workflow_dispatch` | Opens the release PR into the current branch and sets its exact version. Inputs: `pre`, `version`, `github-token`. |
-| `publish` | `push` | Publishes when the push changed the version; a pre-release merged into the default branch is released as its stable version. Inputs: `github-token`, `cargo-registry-token`, `semver-checks`. |
-| `check` | `pull_request`, `push` | Fails when the version into the default branch is not `X.Y.Z` or `X.Y.Z-<pre>`, and says which stable version a pre-release becomes. |
+| `release-pr` | `workflow_dispatch` | Opens the release PR into the current branch and sets its exact version. Inputs: `pre`, `version`, `package`, `github-token`. |
+| `publish` | `push` | Publishes when the push changed the version; a pre-release merged into the default branch is released as its stable version. Inputs: `github-token`, `cargo-registry-token`, `package`, `dry-run`, `semver-checks`. |
+| `check` | `pull_request`, `push` | Fails when the version into the default branch is not `X.Y.Z` or `X.Y.Z-<pre>`, and says which stable version a pre-release becomes. Inputs: `package`. |
 
-All three also take `manifest` (`Cargo.toml`), `default-branch`, and where relevant `changelog`
-(`CHANGELOG.md`), `config`, `tag-prefix` (`v`) and `release-plz-version`. See each `action.yml`.
+`release-pr` and `publish` also take `manifest` (`Cargo.toml`), `config`, `default-branch`,
+`release-plz-version` (`0.4.3`) and `semver-checks` (`true`), and a `changelog` and `tag-prefix`
+that default to empty. Without a `package` they resolve to `CHANGELOG.md` and `v`. With one,
+`changelog` is `<member dir>/CHANGELOG.md` and `tag-prefix` is the config's `git_tag_name` prefix
+for it, else `<package>-v`. An explicit value wins. `publish` also takes `github-release` (`true`:
+create the GitHub release when release-plz didn't). `check` takes `manifest`, `package` (empty) and
+`default-branch`. `default-branch` defaults to the repository's. See each `action.yml`.
+
+`dry-run: "true"` on `publish` does everything but upload to crates.io, push, and create tags and
+GitHub releases, and says what it would have done. It commits and rebases locally, runs
+`release-plz release --dry-run` and only reads GitHub releases. The outputs are what a real run
+would give.
 
 The actions build a small Go helper from this repository (`main.go`), which reads
 versions, picks the next pre-release, folds changelogs and reads and edits the
