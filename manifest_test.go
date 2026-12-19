@@ -297,3 +297,26 @@ func TestTableHeaderWithComment(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionAtMemberThatInheritedTheWorkspaceVersion(t *testing.T) {
+	before, _ := repoAt(t, map[string]string{
+		"Cargo.toml":          wsRoot + "\n[workspace.package]\nversion = \"0.1.0\"\n",
+		"crates/a/Cargo.toml": crate("a", "version.workspace = true"),
+	})
+
+	if got, err := versionAt(before, "crates/a/Cargo.toml"); err != nil || got != "0.1.0" {
+		t.Errorf("got %q, %v; want 0.1.0", got, err)
+	}
+
+	if err := run([]string{"version-at", before, "crates/a/Cargo.toml"}); err != nil {
+		t.Errorf("run version-at: %v", err)
+	}
+}
+
+func TestVersionAtWholeProjectWorkspaceRoot(t *testing.T) {
+	before, _ := repoAt(t, map[string]string{"Cargo.toml": wsRoot + "\n[workspace.package]\nversion = \"0.3.0\"\n"})
+
+	if got, err := versionAt(before, "Cargo.toml"); err != nil || got != "0.3.0" {
+		t.Errorf("got %q, %v; want 0.3.0", got, err)
+	}
+}

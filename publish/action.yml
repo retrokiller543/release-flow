@@ -115,6 +115,8 @@ runs:
           fi
           echo "$1=$2" >> "$GITHUB_OUTPUT"
         }
+        skip() { echo "::notice::$1"; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
         if [ "$GITHUB_EVENT_NAME" != push ] || [[ "$GITHUB_REF" != refs/heads/* ]]; then
           echo "::error::publish runs on pushes to branches, not $GITHUB_EVENT_NAME on $GITHUB_REF"; exit 1
         fi
@@ -130,14 +132,14 @@ runs:
           crate=$MANIFEST
           now=$("$rf" version "$MANIFEST")
         fi
+
         output version "$now"
-        skip() { echo "::notice::$1"; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0; }
 
         config=$("$rf" config-path "$CONFIG")
         if ! resolved=$("$rf" resolve "$MANIFEST" "$config" "$PACKAGE" "$CHANGELOG" "$PREFIX" 2>&1); then
           echo "::error::$resolved"; exit 1
         fi
-        { IFS= read -r changelog; IFS= read -r prefix; } <<< "$resolved"
+        { IFS= read -r changelog; IFS= read -r prefix || true; } <<< "$resolved"
 
         output config "$config"
         output crate "$crate"

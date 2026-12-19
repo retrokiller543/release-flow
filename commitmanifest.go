@@ -43,7 +43,8 @@ func showManifest(commit, manifest string) (string, error) {
 }
 
 // versionAt prints the package version of the manifest at commit, or 0.0.0 when the commit has no
-// such file (a crate added since). A commit that does not exist is an error.
+// such file (a crate added since). A member that inherits the workspace version gets the version
+// of the workspace root at commit. A commit that does not exist is an error.
 func versionAt(commit, manifest string) (string, error) {
 	if err := checkCommit(commit); err != nil {
 		return "", err
@@ -53,33 +54,46 @@ func versionAt(commit, manifest string) (string, error) {
 		return "0.0.0", nil
 	}
 
-	text, err := showManifest(commit, manifest)
+	root, err := workspaceRoot(manifest)
 	if err != nil {
 		return "", err
 	}
 
-	return versionOfText(text, manifestSpec(commit, manifest))
+	version, err := memberVersionAt(commit, manifest, root)
+	if err != nil {
+		return "", err
+	}
+
+	if version == "" {
+		return "", fmt.Errorf("%s has no package.version or workspace.package.version", manifestSpec(commit, manifest))
+	}
+
+	return version, nil
 }
 
-// memberVersionAt is the package version of the member manifest at commit, or the version of
-// workspace.package of the root manifest at commit when the member then inherited it. It is empty
-// when the commit has neither.
+// memberVersionAt is the package version of the member manifest at commit, 0.0.0 when it then had
+// none, or the version of workspace.package of the root manifest at commit when the member then
+// inherited it. It is empty when the member inherited and the root has no version. A manifest
+// without a package gives workspace.package.version.
 func memberVersionAt(commit, manifest, root string) (string, error) {
 	text, err := showManifest(commit, manifest)
 	if err != nil {
 		return "", err
 	}
 
-	member, err := decodeManifest(text, manifestSpec(commit, manifest))
+	spec := manifestSpec(commit, manifest)
+	member, err := decodeManifest(text, spec)
 	if err != nil {
 		return "", err
 	}
 
 	if member.Package == nil {
-		return "", nil
+		return versionOfText(text, spec)
 	}
 
 	switch v := member.Package.Version.(type) {
+	case nil:
+		return "0.0.0", nil
 	case string:
 		return v, nil
 	case map[string]any:
@@ -87,19 +101,32 @@ func memberVersionAt(commit, manifest, root string) (string, error) {
 			return "", nil
 		}
 
-		rootText, err := showManifest(commit, root)
-		if err != nil {
-			return "", err
-		}
-
-		parent, err := decodeManifest(rootText, manifestSpec(commit, root))
-		if err != nil || parent.Workspace == nil {
-			return "", err
-		}
-		version, _ := parent.Workspace.Package.Version.(string)
-
-		return version, nil
+		return workspaceVersionAt(commit, root)
 	}
 
 	return "", nil
+}
+
+// workspaceVersionAt is workspace.package.version of the root manifest at commit, empty when it
+// has none. A version that is not a string is an error.
+func workspaceVersionAt(commit, root string) (string, error) {
+	text, err := showManifest(commit, root)
+	if err != nil {
+		return "", err
+	}
+
+	spec := manifestSpec(commit, root)
+	parent, err := decodeManifest(text, spec)
+	if err != nil || parent.Workspace == nil {
+		return "", err
+	}
+
+	switch v := parent.Workspace.Package.Version.(type) {
+	case nil:
+		return "", nil
+	case string:
+		return v, nil
+	}
+
+	return "", fmt.Errorf("%s: workspace.package.version must be a string", spec)
 }

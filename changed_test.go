@@ -234,3 +234,31 @@ func TestChangedRefusesManifestOutsideWorkingDirectory(t *testing.T) {
 		t.Fatalf("..: got %v; want a not-below-the-working-directory error", err)
 	}
 }
+
+func TestChangedFromNoVersionBeforeCountsAsZero(t *testing.T) {
+	before, edit := repoAt(t, map[string]string{
+		"Cargo.toml":          wsRoot,
+		"crates/a/Cargo.toml": crate("a", ""),
+	})
+	edit(map[string]string{"crates/a/Cargo.toml": crate("a", `version = "0.1.0"`)})
+
+	got, warnings, err := changedNames(t, before)
+	if err != nil || !slices.Equal(got, []string{"a"}) || len(warnings) != 0 {
+		t.Fatalf("got %q, %q, %v; want a without warnings", got, warnings, err)
+	}
+}
+
+func TestChangedWorkspaceVersionThatIsNotAStringFails(t *testing.T) {
+	before, edit := repoAt(t, map[string]string{
+		"Cargo.toml":          wsRoot + "\n[workspace.package]\nversion = 1\n",
+		"crates/a/Cargo.toml": crate("a", "version.workspace = true"),
+	})
+	edit(map[string]string{
+		"Cargo.toml":          wsRoot,
+		"crates/a/Cargo.toml": crate("a", `version = "0.2.0"`),
+	})
+
+	if _, _, err := changedNames(t, before); err == nil || !strings.Contains(err.Error(), "Cargo.toml: workspace.package.version must be a string") {
+		t.Fatalf("got %v; want an error naming the file", err)
+	}
+}

@@ -67,6 +67,33 @@ tests_publish_package() {
   said 'leaves the version at 0\.1\.0'
   log_lacks 'release-plz'
 
+  scenario "publish package: a crate that stops inheriting the workspace version publishes"
+  printf '[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$T/seed/Cargo.toml"
+  mkdir -p "$T/seed/crates/a"
+  printf '[package]\nname = "a"\nversion.workspace = true\n' > "$T/seed/crates/a/Cargo.toml"
+  changelog crates/a/CHANGELOG.md "a thing"
+  base_commit
+  workspace "crates/*"
+  crate crates/a a 0.2.0
+  push_change "a gets its own version"
+  pub_run master package=a
+  rc_is 0
+  out_is published true
+  out_is version 0.2.0
+  eq "tag a-v0.2.0" "$sha" "$(tag_commit a-v0.2.0)"
+
+  scenario "publish package: an empty tag prefix (git_tag_name = version) does not end the step"
+  printf '[workspace]\ngit_tag_name = "{{ version }}"\n' > "$T/seed/release-plz.toml"
+  ws_ab
+  base_commit
+  setver crates/a/Cargo.toml 0.2.0
+  push_change "release a"
+  pub_run master package=a
+  rc_is 0
+  out_is published true
+  out_is prefix ""
+  eq "tag 0.2.0" "$sha" "$(tag_commit 0.2.0)"
+
   scenario "publish package: a package that inherits the workspace version is refused"
   printf '[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$T/seed/Cargo.toml"
   mkdir -p "$T/seed/crates/m"
