@@ -209,8 +209,9 @@ release names on the package.
 - **Graduation.** Crates graduating from the same push race to push to the default branch; the
   push is retried (up to 3 times) on the fresh head.
 
-A workflow with a hand-kept list of crates. The release PR takes the crate as a free-text input;
-`publish` runs once per crate, one at a time, and a crate with no version change does nothing:
+A workflow that publishes the crates a push released. The `changed` action lists them, and `publish`
+runs once per crate, one at a time, dependencies first. The release PR takes the crate as a
+free-text input:
 
 ```yaml
 name: Release
@@ -234,19 +235,33 @@ on:
         type: string
 
 jobs:
-  publish:
+  changed:
     if: >-
       github.event_name == 'push' &&
       (github.ref_name == github.event.repository.default_branch ||
        startsWith(github.event.head_commit.message, 'chore: release '))
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.changed.outputs.matrix }}
+      any: ${{ steps.changed.outputs.any }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changed
+        uses: retrokiller543/release-flow/changed@v1
+
+  publish:
+    needs: changed
+    if: needs.changed.outputs.any == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     strategy:
       fail-fast: false
       max-parallel: 1
-      matrix:
-        package: [crate-a, crate-b] # every crate that releases on its own
+      matrix: ${{ fromJSON(needs.changed.outputs.matrix) }}
     concurrency:
       group: publish-${{ matrix.package }}-${{ github.ref }}
       cancel-in-progress: false
@@ -282,9 +297,20 @@ jobs:
           github-token: ${{ secrets.RELEASE_PLZ_TOKEN }}
 ```
 
+To list the crates by hand instead, drop the `changed` job and give `publish` a
+`strategy.matrix.package: [crate-a, crate-b]`; a crate with no version change then does nothing.
+
 `check` takes `package` too, and the same job runs it for each crate in a matrix. Without `package`
 it checks the root's version or, in a virtual workspace without `workspace.package.version`, every
 publishable member's.
+
+### Moving per-crate configs to one root `release-plz.toml`
+
+A workspace that kept one config per crate (`.github/release-plz/<crate>.toml`, passed as `config`)
+can keep them: release-flow applies the one-crate config on top, and applying it to a config that
+already is one changes nothing. One root `release-plz.toml` is enough now, so the per-crate files
+can go once their shared settings (`pr_branch_prefix`, `pr_labels`, changelog options) live there.
+Drop `config` from the jobs when you do, or point it at the root file.
 
 ## Actions
 
@@ -292,6 +318,7 @@ publishable member's.
 | --- | --- | --- |
 | `release-pr` | `workflow_dispatch` | Opens the release PR into the current branch and sets its exact version. Inputs: `pre`, `version`, `package`, `github-token`. |
 | `publish` | `push` | Publishes when the push changed the version; a pre-release merged into the default branch is released as its stable version. Inputs: `github-token`, `cargo-registry-token`, `package`, `dry-run`, `semver-checks`. |
+| `changed` | `push` | Outputs the publish matrix of a push: the crates whose own version the push changed, dependencies first. Inputs: `manifest`, `config`, `before`. Outputs: `matrix` (`{"include":[{"package":"name"},...]}`), `any` (`true` or `false`). |
 | `check` | `pull_request`, `push` | Fails when the version into the default branch is not `X.Y.Z` or `X.Y.Z-<pre>`, and says which stable version a pre-release becomes. Inputs: `package`. |
 
 `release-pr` and `publish` also take `manifest` (`Cargo.toml`), `config`, `default-branch`,
@@ -303,6 +330,15 @@ config's `pr_branch_prefix` may only use `A-Za-z0-9._/-` and must start a valid 
 actions fail otherwise. `publish` also takes `github-release` (`true`: create the GitHub release
 when release-plz didn't). `check` takes `manifest`, `package` (empty) and `default-branch`.
 `default-branch` defaults to the repository's. See each `action.yml`.
+
+`changed` takes `manifest` (`Cargo.toml`), `config` (empty: `release-plz.toml` or
+`.release-plz.toml` if present) and `before` (the push's `github.event.before`). It needs a checkout
+with `fetch-depth: 0`. It gives an empty matrix and `any` of `false` for anything but a push to an
+existing branch that changes versions: other events, a new branch, a release PR's branch (the
+config's `pr_branch_prefix`), and a commit before the push that cannot be fetched. A crate added at
+`0.0.0` is not in it, one added at another version is skipped with a warning, and one that
+inherits the workspace version is an error. It only narrows the list: each `publish` job still
+decides for itself, with its own skips.
 
 `dry-run: "true"` on `publish` does everything but upload to crates.io, push, and create tags and
 GitHub releases, and says what it would have done; any value but `"true"` or `"false"` fails the
