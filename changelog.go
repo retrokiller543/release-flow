@@ -132,16 +132,34 @@ func foldChangelog(text, version string) (string, error) {
 // graduateChangelog prepares the changelog of a pre-release that is merged into the default branch
 // as its stable version. release-plz has written a `## [<version>]` section from the commits since
 // the last pre-release, unless there were none; then one is inserted under `## [Unreleased]`,
-// dated date and holding the `## [Unreleased]` entries (see promoteUnreleased). The version's
-// pre-release sections are then folded into it.
-func graduateChangelog(text, version, date string) (string, error) {
-	_, sections := splitSections(strings.Split(text, "\n"))
+// dated date. With promote (a changelog written by hand, see promoteUnreleased) it holds the
+// `## [Unreleased]` entries, else the "no changes" text. The version's pre-release sections are
+// then folded into it.
+func graduateChangelog(text, version, date string, promote bool) (string, error) {
+	head, sections := splitSections(strings.Split(text, "\n"))
 	stable := regexp.MustCompile(`^## \[` + regexp.QuoteMeta(version) + `\]`)
 
 	if !slices.ContainsFunc(sections, func(s section) bool { return stable.MatchString(s.header) }) {
-		var err error
-		if text, err = promoteUnreleased(text, version, date); err != nil {
-			return "", err
+		if promote {
+			var err error
+			if text, err = promoteUnreleased(text, version, date); err != nil {
+				return "", err
+			}
+		} else {
+			at := 0
+			if len(sections) > 0 && strings.HasPrefix(sections[0].header, "## [Unreleased]") {
+				at = 1
+			}
+
+			added := section{header: "## [" + version + "] - " + date, body: []string{"", noChanges, ""}}
+			sections = slices.Insert(sections, at, added)
+
+			out := head
+			for _, s := range sections {
+				out = append(append(out, s.header), s.body...)
+			}
+
+			text = strings.Join(out, "\n")
 		}
 	}
 
@@ -168,8 +186,10 @@ var linkDefinition = regexp.MustCompile(`^\[[^\]]+\]:\s`)
 // promoteUnreleased gives the version a `## [<version>] - <date>` section made of what the
 // `## [Unreleased]` section holds, for changelogs written by hand: the Unreleased body moves into
 // the new section, which sits just below an Unreleased section that stays, empty. An Unreleased
-// section without entries, or none, gives the section the "no changes" text. A changelog that
-// already has the version's section is returned as it is.
+// section without entries, or none, gives the section the "no changes" text. Link definitions in
+// Unreleased stay where they are; when Unreleased is the last section they are the file's footer
+// and stay last, after the new section. A changelog that already has the version's section is
+// returned as it is.
 func promoteUnreleased(text, version, date string) (string, error) {
 	head, sections := splitSections(strings.Split(text, "\n"))
 	stable := regexp.MustCompile(`^## \[` + regexp.QuoteMeta(version) + `\]`)
@@ -183,6 +203,7 @@ func promoteUnreleased(text, version, date string) (string, error) {
 	}
 
 	body := []string{"", noChanges, ""}
+	var footer []string
 	if at == 1 {
 		var moved, kept []string
 		for _, line := range sections[0].body {
@@ -193,8 +214,19 @@ func promoteUnreleased(text, version, date string) (string, error) {
 			}
 		}
 
-		if content := trimBlankLines(moved); len(content) > 0 {
+		content := trimBlankLines(moved)
+		if len(content) > 0 {
 			body = append(append([]string{""}, content...), "")
+		}
+		switch {
+		case len(kept) > 0 && len(sections) == 1:
+			// The links follow the new section, a blank line apart, and end the file as before.
+			footer = kept
+			if strings.HasSuffix(text, "\n") {
+				footer = append(footer, "")
+			}
+			sections[0].body = []string{""}
+		case len(content) > 0:
 			sections[0].body = append([]string{""}, kept...)
 		}
 	}
@@ -206,7 +238,7 @@ func promoteUnreleased(text, version, date string) (string, error) {
 		out = append(append(out, s.header), s.body...)
 	}
 
-	return strings.Join(out, "\n"), nil
+	return strings.Join(append(out, footer...), "\n"), nil
 }
 
 func trimBlankLines(lines []string) []string {

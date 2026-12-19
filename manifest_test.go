@@ -193,3 +193,85 @@ func TestVersionAt(t *testing.T) {
 		t.Errorf("run version-at: %v", err)
 	}
 }
+
+func TestMemberInherits(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"Cargo.toml":        crate("root", "version.workspace = true") + "\n[workspace]\nmembers = [\"own\", \"shared\"]\n\n[workspace.package]\nversion = \"1.0.0\"\n",
+		"own/Cargo.toml":    crate("own", "version = \"0.3.0\""),
+		"shared/Cargo.toml": crate("shared", "version.workspace = true"),
+	})
+	root := filepath.Join(dir, "Cargo.toml")
+
+	for name, want := range map[string]string{"root": "true", "own": "false", "shared": "true"} {
+		m, err := findMember(root, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := memberField(m, "inherits"); err != nil || got != want {
+			t.Errorf("%s inherits = %q, %v; want %q", name, got, err, want)
+		}
+	}
+}
+
+func TestIsVirtual(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest string
+		want           bool
+	}{
+		{"virtual", "[workspace]\nmembers = []\n", true},
+		{"virtual with a version", "[workspace]\n[workspace.package]\nversion = \"1.0.0\"\n", true},
+		{"root package", crate("r", "") + "\n[workspace]\n", false},
+		{"single crate", crate("r", "version = \"0.1.0\""), false},
+	} {
+		dir := writeTree(t, map[string]string{"Cargo.toml": tc.manifest})
+		if got, err := isVirtual(filepath.Join(dir, "Cargo.toml")); err != nil || got != tc.want {
+			t.Errorf("%s: got %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := isVirtual(filepath.Join(t.TempDir(), "Cargo.toml")); err == nil {
+		t.Error("a missing manifest succeeded")
+	}
+}
+
+func TestWorkspaceMembersRefusesOutsideAndBadNames(t *testing.T) {
+	outside := writeTree(t, map[string]string{"x/Cargo.toml": crate("x", "version = \"0.1.0\"")})
+
+	dotdot := writeTree(t, map[string]string{"ws/Cargo.toml": "[workspace]\nmembers = [\"../other\"]\n", "other/Cargo.toml": crate("o", "version = \"0.1.0\"")})
+	if _, err := workspaceMembers(filepath.Join(dotdot, "ws/Cargo.toml")); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Errorf("a member above the root: got %v; want an error", err)
+	}
+
+	linked := writeTree(t, map[string]string{"Cargo.toml": "[workspace]\nmembers = [\"crates/*\"]\n"})
+	if err := os.MkdirAll(filepath.Join(linked, "crates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "x"), filepath.Join(linked, "crates/x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspaceMembers(filepath.Join(linked, "Cargo.toml")); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Errorf("a symlinked member outside the root: got %v; want an error", err)
+	}
+
+	broken := writeTree(t, map[string]string{"Cargo.toml": "[workspace]\nmembers = [\"crates/*\"]\n", "crates/a\nb/Cargo.toml": crate("a", "version = \"0.1.0\"")})
+	if _, err := workspaceMembers(filepath.Join(broken, "Cargo.toml")); err == nil || !strings.Contains(err.Error(), "line break") {
+		t.Errorf("a member path with a line break: got %v; want an error", err)
+	}
+
+	badName := writeTree(t, map[string]string{"Cargo.toml": "[workspace]\nmembers = [\"a\"]\n", "a/Cargo.toml": crate(`a\n::error::x`, "version = \"0.1.0\"")})
+	if _, err := workspaceMembers(filepath.Join(badName, "Cargo.toml")); err == nil || !strings.Contains(err.Error(), "not a Cargo package name") {
+		t.Errorf("a bad package name: got %v; want an error", err)
+	}
+}
+
+func TestTableHeaderWithComment(t *testing.T) {
+	for _, line := range []string{"[workspace]\n", "[workspace] # c\n", "[[package]]\t# c\r\n", "  [ workspace ]  \n"} {
+		if !tableHeader.MatchString(line) {
+			t.Errorf("%q is not seen as a header", line)
+		}
+	}
+	for _, line := range []string{"release = true # [x]\n", "name = \"[a]\"\n"} {
+		if tableHeader.MatchString(line) {
+			t.Errorf("%q is seen as a header", line)
+		}
+	}
+}

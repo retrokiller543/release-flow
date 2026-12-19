@@ -4,8 +4,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestSetWorkspaceKeys(t *testing.T) {
@@ -287,26 +290,41 @@ func TestConfigPackageFlag(t *testing.T) {
 }
 
 func TestPackagePRPrefix(t *testing.T) {
-	got, err := packagePRPrefix("release-plz-", "release/stable api", "upwell-live")
-	if err != nil || got != "release-plz-release-stable-api/upwell-live/" {
+	got, err := packagePRPrefix("release-plz-", "release/stable api_x", "upwell-live")
+	if err != nil || got != "release-plz-+release_2Fstable_20api_5Fx/upwell-live/" {
 		t.Fatalf("got %q, %v", got, err)
 	}
 
-	// No crate's or branch's prefix starts another's.
+	// No crate's or branch's prefix starts another's, nor a whole-project prefix (as release-pr
+	// sanitises the branch) a package's, or the other way round; branches that sanitise alike
+	// stay apart.
+	branches := []string{"master", "master-x", "master-x/a", "release/a", "release-a", "release_a", "release_2Fa", "feat/ä"}
 	var prefixes []string
-	for _, branch := range []string{"master", "master-x", "release/a", "release-a"} {
-		for _, pkg := range []string{"a", "a-b", "b"} {
+	for _, branch := range branches {
+		for _, pkg := range []string{"a", "a-b", "b", "x"} {
 			p, err := packagePRPrefix("release-plz-", branch, pkg)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !utf8.ValidString(p) || strings.ContainsAny(p, " \r\n") {
+				t.Errorf("%q is not a plain branch name", p)
 			}
 			prefixes = append(prefixes, p)
 		}
 	}
 	for i, p := range prefixes {
 		for j, q := range prefixes {
-			if i != j && strings.HasPrefix(p, q) && p != q {
+			if i != j && strings.HasPrefix(p, q) {
 				t.Errorf("%q starts with %q", p, q)
+			}
+		}
+	}
+	sanitise := regexp.MustCompile(`[^A-Za-z0-9._-]`)
+	for _, branch := range branches {
+		whole := "release-plz-" + sanitise.ReplaceAllString(branch, "-") + "-"
+		for _, p := range prefixes {
+			if strings.HasPrefix(p, whole) || strings.HasPrefix(whole, p) {
+				t.Errorf("the whole-project prefix %q and the package prefix %q overlap", whole, p)
 			}
 		}
 	}
@@ -315,6 +333,70 @@ func TestPackagePRPrefix(t *testing.T) {
 		if got, err := packagePRPrefix("p-", bad[0], bad[1]); err == nil {
 			t.Errorf("%q: got %q; want an error", bad, got)
 		}
+	}
+}
+
+func TestCheckRefPart(t *testing.T) {
+	for _, ok := range []string{"", "v", "release-plz-", "rel/", "a-v", "x.y_z/"} {
+		if err := checkRefPart("p", ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"a\nb", "a\r", "a b", "a..b", "a//b", "/a", ".a", "-a", "a/.b", "a.lock/", "v@{", "a~", "a:b", "ä"} {
+		if err := checkRefPart("p", bad); err == nil {
+			t.Errorf("%q: want an error", bad)
+		}
+	}
+	if _, err := prBranchPrefix("[workspace]\npr_branch_prefix = \"rel\\n-\"\n"); err == nil {
+		t.Error("a pr_branch_prefix with a line break succeeded")
+	}
+	for _, template := range []string{"v\n{{ version }}", "{{ package }} {{ version }}", "../{{ version }}"} {
+		in := "[workspace]\ngit_tag_name = " + strconv.Quote(template) + "\n"
+		if got, err := tagPrefix(in, "a"); err == nil {
+			t.Errorf("tagPrefix(%q) = %q; want an error", template, got)
+		}
+		if got, err := onePackageConfig(in, "a"); err == nil {
+			t.Errorf("onePackageConfig(%q) succeeded:\n%s", template, got)
+		}
+	}
+}
+
+func TestOnePackageConfigCommentsAndQuotedKeys(t *testing.T) {
+	in := "[workspace] # all\nrelease = true\n\n" +
+		"[[package]] # the first\nname = \"a\"\n\"release\" = true\n\n" +
+		"[[package]]\t# the second\nname = \"b\"\n'release' = true # on\n\n" +
+		"[[package]] # the third\nname = \"c\"\nrelease = false\n"
+	for _, pkg := range []string{"a", "b", "c"} {
+		got, err := onePackageConfig(in, pkg)
+		if err != nil {
+			t.Fatalf("%s: %v", pkg, err)
+		}
+		if enabled := releaseEnabled(t, got); len(enabled) != 1 || enabled[0] != pkg {
+			t.Errorf("%s: release-enabled %q\n%s", pkg, enabled, got)
+		}
+	}
+}
+
+func TestOnePackageConfigRejectsInlinePackages(t *testing.T) {
+	in := "package = [{ name = \"a\", release = true }, { name = \"b\" }]\n"
+	if got, err := onePackageConfig(in, "b"); err == nil || !strings.Contains(err.Error(), "[[package]] table") {
+		t.Fatalf("got %v\n%s; want an error asking for [[package]] tables", err, got)
+	}
+}
+
+func TestCheckReleasesOnly(t *testing.T) {
+	for _, tc := range []struct{ name, in string }{
+		{"workspace still releases", "[workspace]\nrelease = true\n[[package]]\nname = \"a\"\nrelease = true\n"},
+		{"the package is off", "[workspace]\nrelease = false\n[[package]]\nname = \"a\"\n"},
+		{"another package is on", "[workspace]\nrelease = false\n[[package]]\nname = \"a\"\nrelease = true\n[[package]]\nname = \"b\"\nrelease = true\n"},
+		{"the package twice", "[workspace]\nrelease = false\n[[package]]\nname = \"a\"\nrelease = true\n[[package]]\nname = \"a\"\nrelease = true\n"},
+	} {
+		if err := checkReleasesOnly(tc.in, "a"); err == nil {
+			t.Errorf("%s: want an error", tc.name)
+		}
+	}
+	if err := checkReleasesOnly("[workspace]\nrelease = false\n[[package]]\nname = \"a\"\nrelease = true\n[[package]]\nname = \"b\"\n", "a"); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -342,8 +424,8 @@ func TestPRPrefixCommand(t *testing.T) {
 	}{
 		{[]string{"pr-prefix"}, "release-plz-\n"},
 		{[]string{"pr-prefix", path}, "rel-\n"},
-		{[]string{"pr-prefix", "", "master", "a"}, "release-plz-master/a/\n"},
-		{[]string{"pr-prefix", path, "feat/x", "a-b"}, "rel-feat-x/a-b/\n"},
+		{[]string{"pr-prefix", "", "master", "a"}, "release-plz-+master/a/\n"},
+		{[]string{"pr-prefix", path, "feat/x", "a-b"}, "rel-+feat_2Fx/a-b/\n"},
 	} {
 		if got, err := capture(tc.args...); err != nil || got != tc.want {
 			t.Errorf("%q: got %q, %v; want %q", tc.args, got, err, tc.want)

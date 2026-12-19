@@ -14,8 +14,9 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// A TOML table or array-of-tables header, such as [workspace.dependencies] or [[bin]].
-var tableHeader = regexp.MustCompile(`^\s*\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(#.*)?$`)
+// A TOML table or array-of-tables header, such as [workspace.dependencies] or [[bin]], with an
+// optional comment; the lines it is matched against keep their line ending.
+var tableHeader = regexp.MustCompile(`^\s*\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(#.*)?\s*$`)
 
 // packageVersion reads package.version from a Cargo.toml, or workspace.package.version from a
 // workspace root without a package.
@@ -192,6 +193,9 @@ func workspaceMembers(path string) ([]member, error) {
 
 	var members []member
 	for _, dir := range dirs {
+		if err := checkInside(rootDir, dir); err != nil {
+			return nil, fmt.Errorf("%s: %w", root, err)
+		}
 		m, err := loadMember(dir, rootManifest)
 		if err != nil {
 			return nil, err
@@ -216,6 +220,9 @@ func loadMember(dir string, root manifestFile) (member, error) {
 	name, ok := m.Package.Name.(string)
 	if !ok || name == "" {
 		return member{}, fmt.Errorf("%s has no package.name", manifest)
+	}
+	if !packageName.MatchString(name) {
+		return member{}, fmt.Errorf("%s: package.name %q is not a Cargo package name", manifest, name)
 	}
 
 	out := member{Name: name, Dir: dir, Manifest: manifest, Publish: true}
@@ -281,9 +288,53 @@ func memberField(m member, field string) (string, error) {
 		return m.Version, nil
 	case "publish":
 		return strconv.FormatBool(m.Publish), nil
+	case "inherits":
+		return strconv.FormatBool(m.Inherits), nil
 	}
 
-	return "", fmt.Errorf("unknown package field %q; use manifest, dir, changelog, version or publish", field)
+	return "", fmt.Errorf("unknown package field %q; use manifest, dir, changelog, version, publish or inherits", field)
+}
+
+// checkInside fails unless dir, with its symlinks resolved, lies in root (or is root), and its path
+// has no line break, which would end a line of a step's outputs early.
+func checkInside(root, dir string) error {
+	if strings.ContainsAny(dir, "\r\n") {
+		return fmt.Errorf("member path %q has a line break", dir)
+	}
+	realRoot, err := realAbs(root)
+	if err != nil {
+		return err
+	}
+	realDir, err := realAbs(dir)
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(realRoot, realDir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("member %s lies outside the workspace (at %s)", dir, realDir)
+	}
+
+	return nil
+}
+
+// realAbs is the absolute path of path with every symlink resolved.
+func realAbs(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.EvalSymlinks(abs)
+}
+
+// isVirtual reports whether the Cargo.toml at path is a workspace root without a [package]: a
+// virtual workspace.
+func isVirtual(path string) (bool, error) {
+	m, err := readManifest(path)
+	if err != nil {
+		return false, err
+	}
+
+	return m.Workspace != nil && m.Package == nil, nil
 }
 
 // versionAt prints the package version of the manifest at commit, or 0.0.0 when the commit has no

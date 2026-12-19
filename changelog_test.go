@@ -136,7 +136,7 @@ func TestGraduateChangelog(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := graduateChangelog(tc.in, "0.2.0", date)
+			got, err := graduateChangelog(tc.in, "0.2.0", date, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -167,7 +167,9 @@ func TestSectionNotes(t *testing.T) {
 }
 
 func TestRunFoldsTheFileInPlace(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "CHANGELOG.md")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path := filepath.Join(dir, "CHANGELOG.md")
 	if err := os.WriteFile(path, []byte(head+"## [0.2.0] - 2026-12-03\n\n### Fixed\n\n- last fix\n\n"+rc1+old), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +228,7 @@ func TestPromoteUnreleased(t *testing.T) {
 
 func TestGraduateUsesUnreleasedEntries(t *testing.T) {
 	in := "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- late entry\n\n" + rc1 + old
-	got, err := graduateChangelog(in, "0.2.0", "2026-12-05")
+	got, err := graduateChangelog(in, "0.2.0", "2026-12-05", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +246,9 @@ func TestGraduateUsesUnreleasedEntries(t *testing.T) {
 }
 
 func TestRunReleaseChangelog(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "CHANGELOG.md")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path := filepath.Join(dir, "CHANGELOG.md")
 	if err := os.WriteFile(path, []byte("# Changelog\n\n## [Unreleased]\n\n- x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -254,5 +258,112 @@ func TestRunReleaseChangelog(t *testing.T) {
 	out, _ := os.ReadFile(path)
 	if string(out) != "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n- x\n" {
 		t.Errorf("got %q", out)
+	}
+}
+
+func TestGraduateWithoutPromoteKeepsUnreleased(t *testing.T) {
+	in := "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- late entry\n\n" + rc1 + old
+	got, err := graduateChangelog(in, "0.2.0", "2026-12-05", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// As v1.1.0 did: the entries stay unreleased and the stable section says so.
+	want := "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- late entry\n\n## [0.2.0] - 2026-12-05\n\n" +
+		"Includes the changes of 0.2.0-rc.1.\n\n" +
+		"### Added\n\n- *(diff)* new feature ([#20](https://example.com/20))\n  continued on a second line\n\n" +
+		"### Fixed\n\n- *(cli)* shared fix\n\n" + rc1 + old
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunGraduateChangelogPromote(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	in := "# Changelog\n\n## [Unreleased]\n\n- late entry\n\n" + rc1
+	for _, tc := range []struct {
+		args    []string
+		entries string // what the stable section starts with
+	}{
+		{[]string{"graduate-changelog"}, "## [0.2.0] - 2026-12-05\n\nIncludes"},
+		{[]string{"graduate-changelog", "--promote"}, "## [0.2.0] - 2026-12-05\n\n- late entry\n\nIncludes"},
+	} {
+		path := filepath.Join(dir, "CHANGELOG.md")
+		if err := os.WriteFile(path, []byte(in), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(append(tc.args, path, "0.2.0", "2026-12-05")); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := os.ReadFile(path)
+		if !strings.Contains(string(out), tc.entries) {
+			t.Errorf("%q: want %q in\n%s", tc.args, tc.entries, out)
+		}
+	}
+}
+
+func TestPromoteUnreleasedKeepsLinksLast(t *testing.T) {
+	const links = "[Unreleased]: https://example.com/compare/HEAD\n[0.0.1]: https://example.com/0.0.1\n"
+	for _, tc := range []struct{ name, in, want string }{
+		{
+			name: "first release with entries",
+			in:   "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- a thing\n\n" + links,
+			want: "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n### Added\n\n- a thing\n\n" + links,
+		},
+		{
+			name: "first release without entries",
+			in:   "# Changelog\n\n## [Unreleased]\n\n" + links,
+			want: "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n" + noChanges + "\n\n" + links,
+		},
+		{
+			name: "no blank line before the links and no final newline",
+			in:   "# Changelog\n\n## [Unreleased]\n\n- a thing\n" + strings.TrimSuffix(links, "\n"),
+			want: "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n- a thing\n\n" + strings.TrimSuffix(links, "\n"),
+		},
+		{
+			name: "links after an older section stay there",
+			in:   "# Changelog\n\n## [Unreleased]\n\n- a thing\n\n## [0.0.1] - 2026-01-01\n\n- old\n\n" + links,
+			want: "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n- a thing\n\n## [0.0.1] - 2026-01-01\n\n- old\n\n" + links,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := promoteUnreleased(tc.in, "0.1.0", "2026-12-19")
+			if err != nil || got != tc.want {
+				t.Errorf("got (%v):\n%q\nwant:\n%q", err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEditFileRefusesSymlinksAndOutsidePaths(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "CHANGELOG.md")
+	if err := os.WriteFile(outside, []byte("# Changelog\n\n## [Unreleased]\n\n- x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Symlink(outside, filepath.Join(dir, "CHANGELOG.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(dir, "crate")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{"CHANGELOG.md", "crate/CHANGELOG.md", outside} {
+		if err := run([]string{"release-changelog", path, "0.1.0", "2026-12-19"}); err == nil {
+			t.Errorf("%s: want an error", path)
+		}
+	}
+	if out, _ := os.ReadFile(outside); strings.Contains(string(out), "0.1.0") {
+		t.Errorf("the file outside was edited:\n%s", out)
+	}
+
+	// A regular file in the working directory, named relative to it, is edited.
+	if err := os.WriteFile("OWN.md", []byte("# Changelog\n\n## [Unreleased]\n\n- x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"release-changelog", "OWN.md", "0.1.0", "2026-12-19"}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -140,8 +140,30 @@ func prBranchPrefix(text string) (string, error) {
 	if !ok || prefix == "" {
 		return "", fmt.Errorf("pr_branch_prefix must be a non-empty string, not %v", value)
 	}
+	if err := checkRefPart("pr_branch_prefix", prefix); err != nil {
+		return "", err
+	}
 
 	return prefix, nil
+}
+
+// refPart is what the flow accepts in the parts of a branch or tag name it reads from a config:
+// the actions write them to step outputs, git refspecs and commit messages.
+var refPart = regexp.MustCompile(`^[A-Za-z0-9._/-]*$`)
+
+// checkRefPart accepts the start of a branch or tag name made only of A-Za-z0-9._/- and shaped as
+// git check-ref-format wants a ref: no `..`, `//`, `/.` or `.lock/`, and no leading `/`, `.` or
+// `-` (which git would read as an option).
+func checkRefPart(what, s string) error {
+	switch {
+	case !refPart.MatchString(s):
+		return fmt.Errorf("%s %q may only use A-Za-z0-9._/-", what, s)
+	case strings.Contains(s, ".."), strings.Contains(s, "//"), strings.Contains(s, "/."), strings.Contains(s, ".lock/"),
+		strings.HasPrefix(s, "/"), strings.HasPrefix(s, "."), strings.HasPrefix(s, "-"):
+		return fmt.Errorf("%s %q is not the start of a valid git ref name", what, s)
+	}
+
+	return nil
 }
 
 // configPRBranchPrefix reads prBranchPrefix from the config at path, or gives the default when
@@ -265,12 +287,23 @@ func tagPrefix(text, pkg string) (string, error) {
 	if !ok {
 		template = defaultTagTemplate
 	}
+
+	return templatePrefix(template, pkg)
+}
+
+// templatePrefix returns what a tag name template gives before the version for the package pkg,
+// failing for a template the flow can't use or a prefix that is not safe in a ref name.
+func templatePrefix(template, pkg string) (string, error) {
 	if err := checkTagTemplate(template); err != nil {
 		return "", err
 	}
 
-	prefix := versionSuffix.ReplaceAllString(template, "")
-	return placeholder.ReplaceAllString(prefix, pkg), nil
+	prefix := placeholder.ReplaceAllString(versionSuffix.ReplaceAllString(template, ""), pkg)
+	if err := checkRefPart("the tag prefix of git_tag_name "+strconv.Quote(template), prefix); err != nil {
+		return "", err
+	}
+
+	return prefix, nil
 }
 
 // configTagPrefix reads tagPrefix from the config at path (none when path is empty).
@@ -314,8 +347,11 @@ func onePackageConfig(text, pkg string) (string, error) {
 	if !tagSet {
 		tag = defaultTagTemplate
 	}
-	if err := checkTagTemplate(tag); err != nil {
+	if _, err := templatePrefix(tag, pkg); err != nil {
 		return "", err
+	}
+	if blocks := packageBlocks(text); blocks != len(config.Package) {
+		return "", fmt.Errorf("the config lists %d packages but has %d [[package]] tables; write each package as a [[package]] table", len(config.Package), blocks)
 	}
 	_, releaseNameSet, err := config.stringKey(idx, "git_release_name")
 	if err != nil {
@@ -361,10 +397,60 @@ func onePackageConfig(text, pkg string) (string, error) {
 		out = append(out, "name = "+strconv.Quote(pkg)+"\n")
 	}
 
-	return setWorkspaceKeys(strings.Join(out, ""), [][2]string{{"release", "false"}})
+	result, err := setWorkspaceKeys(strings.Join(out, ""), [][2]string{{"release", "false"}})
+	if err != nil {
+		return "", err
+	}
+	if err := checkReleasesOnly(result, pkg); err != nil {
+		return "", fmt.Errorf("the one-package config is wrong, please report it: %w\n%s", err, result)
+	}
+
+	return result, nil
 }
 
-var releaseKey = regexp.MustCompile(`^\s*release\s*=`)
+// A `release` key, bare or quoted.
+var releaseKey = regexp.MustCompile(`^\s*(release|"release"|'release')\s*=`)
+
+// packageBlocks counts the [[package]] headers of a config.
+func packageBlocks(text string) int {
+	n := 0
+	for _, line := range splitLines(text) {
+		if m := tableHeader.FindStringSubmatch(line); m != nil && strings.HasPrefix(strings.TrimSpace(line), "[[") && m[1] == "package" {
+			n++
+		}
+	}
+
+	return n
+}
+
+// checkReleasesOnly fails unless the config releases exactly the package pkg: the [workspace] table
+// has release = false, pkg's block release = true, and no other block turns release back on.
+func checkReleasesOnly(text, pkg string) error {
+	config, err := parseReleaseConfig(text)
+	if err != nil {
+		return err
+	}
+	if config.Workspace["release"] != false {
+		return fmt.Errorf("[workspace] release is %v, not false", config.Workspace["release"])
+	}
+
+	found := 0
+	for _, p := range config.Package {
+		switch {
+		case p["name"] == pkg && p["release"] == true:
+			found++
+		case p["name"] == pkg:
+			return fmt.Errorf("package %s has release = %v, not true", pkg, p["release"])
+		case p["release"] != nil && p["release"] != false:
+			return fmt.Errorf("package %v has release = %v besides %s", p["name"], p["release"], pkg)
+		}
+	}
+	if found != 1 {
+		return fmt.Errorf("%d [[package]] blocks release %s, not 1", found, pkg)
+	}
+
+	return nil
+}
 
 // splitLines splits text into lines that keep their newline, the last one gaining one.
 func splitLines(text string) []string {
@@ -380,9 +466,16 @@ func splitLines(text string) []string {
 }
 
 // packagePRPrefix is the branch prefix of one package's release PRs on a base branch:
-// `<prefix><branch>/<package>/`. Branch characters outside A-Za-z0-9._- become `-`, as the
-// actions' own sanitising does; a package name has none of them, so `a`'s prefix is never one of
-// `a-b`'s, and no branch prefix of another base contains a `/`.
+// `<prefix>+<branch, escaped>/<package>/`. The escaping keeps A-Za-z0-9.- and writes every other
+// byte, `_` included, as `_XX` (hex), so two branches never escape alike.
+//
+// No prefix of the flow is a prefix of another's:
+//   - A whole-project prefix is `<prefix><branch, sanitised>-`, and after `<prefix>` holds only
+//     A-Za-z0-9._-. A package prefix has `+` right after `<prefix>`, which the whole-project one
+//     can't have there, so neither starts with the other, whichever the two branches.
+//   - Two package prefixes: the escaped branch holds no `/`, so one starts with the other only when
+//     the escaped branches are equal, so the branches are; a package name holds no `/` either, so
+//     then the packages are equal too.
 func packagePRPrefix(prefix, branch, pkg string) (string, error) {
 	if !packageName.MatchString(pkg) {
 		return "", fmt.Errorf("%q is not a package name", pkg)
@@ -391,12 +484,14 @@ func packagePRPrefix(prefix, branch, pkg string) (string, error) {
 		return "", fmt.Errorf("the branch is empty")
 	}
 
-	sanitised := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
-			return r
+	var escaped strings.Builder
+	for _, b := range []byte(branch) {
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '-' {
+			escaped.WriteByte(b)
+		} else {
+			fmt.Fprintf(&escaped, "_%02X", b)
 		}
-		return '-'
-	}, branch)
+	}
 
-	return prefix + sanitised + "/" + pkg + "/", nil
+	return prefix + "+" + escaped.String() + "/" + pkg + "/", nil
 }
