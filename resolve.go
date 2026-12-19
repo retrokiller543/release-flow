@@ -15,6 +15,7 @@ func resolveInputs(manifest, configPath, pkg, changelog, prefix string) (string,
 	if strings.ContainsAny(changelog, "\r\n") {
 		return "", fmt.Errorf("the changelog output has a line break")
 	}
+
 	if prefix != "" {
 		if err := checkRefPart("tag-prefix", prefix); err != nil {
 			return "", err
@@ -30,8 +31,10 @@ func resolveInputs(manifest, configPath, pkg, changelog, prefix string) (string,
 		if err != nil {
 			return "", err
 		}
+
 		changelog = filepath.Join(m.Dir, "CHANGELOG.md")
 	}
+
 	if prefix == "" {
 		var err error
 		if prefix, err = configTagPrefix(configPath, pkg); err != nil {

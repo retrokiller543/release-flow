@@ -154,6 +154,7 @@ func foldChangelog(text, version string) (string, error) {
 	if links := sectionLinks(sections[target].body); len(links) > 0 {
 		body = append(append(body, links...), "")
 	}
+
 	sections[target].body = body
 
 	return strings.TrimRight(strings.Join(joinSections(head, sections), "\n"), "\n") + "\n", nil
@@ -242,6 +243,7 @@ func promoteUnreleased(text, version, date string) (string, error) {
 			if strings.HasSuffix(text, "\n") {
 				footer = append(footer, "")
 			}
+
 			sections[0].body = []string{""}
 		case len(content) > 0:
 			sections[0].body = append([]string{""}, kept...)
