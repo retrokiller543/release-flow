@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,6 +16,7 @@ type changedMatrix struct {
 	Include []changedEntry `json:"include"`
 }
 
+// changedEntry is one package of the publish matrix.
 type changedEntry struct {
 	Package string `json:"package"`
 }
@@ -24,11 +24,14 @@ type changedEntry struct {
 // changedPackages lists the packages of the workspace of path whose own version differs from the
 // one at commit before, as a publish matrix. Packages at 0.0.0 now and unpublishable ones are
 // skipped, and so are crates that did not exist at before: those start at 0.0.0, and one added at
-// another version produces a warning on warn instead. A member that inherits the workspace version
-// is an error, because such workspaces release in lockstep.
+// another version produces a warning on warn instead. A version that was the workspace's at before
+// (version.workspace = true) is compared as such, and a crate with no version to compare with
+// warns. A publishable member that inherits the workspace version now is an error, because such
+// workspaces release in lockstep. A manifest outside the working directory is an error too, as git
+// reads the manifests at before relative to it.
 func changedPackages(path, before string, warn func(string)) (changedMatrix, error) {
-	if out, err := exec.Command("git", "rev-parse", "--verify", "--quiet", before+"^{commit}").CombinedOutput(); err != nil {
-		return changedMatrix{}, fmt.Errorf("%q is not a commit: %s", before, strings.TrimSpace(string(out)))
+	if err := checkCommit(before); err != nil {
+		return changedMatrix{}, err
 	}
 
 	members, err := workspaceMembers(path)
@@ -36,14 +39,23 @@ func changedPackages(path, before string, warn func(string)) (changedMatrix, err
 		return changedMatrix{}, err
 	}
 
+	root, err := workspaceRoot(path)
+	if err != nil {
+		return changedMatrix{}, err
+	}
+
 	var changed []member
 	for _, m := range members {
-		if m.Inherits {
-			return changedMatrix{}, fmt.Errorf("%s inherits version.workspace = true; workspaces that release in lockstep publish without a package", m.Manifest)
+		if filepath.IsAbs(m.Manifest) || strings.HasPrefix(m.Manifest, "..") {
+			return changedMatrix{}, fmt.Errorf("%s's manifest %s is not below the working directory; give manifest as a path relative to the repository root", m.Name, m.Manifest)
 		}
 
 		if !m.Publish || m.Version == "0.0.0" {
 			continue
+		}
+
+		if m.Inherits {
+			return changedMatrix{}, fmt.Errorf("%s inherits version.workspace = true; workspaces that release in lockstep publish without a package", m.Manifest)
 		}
 
 		if !manifestExistsAt(before, m.Manifest) {
@@ -51,9 +63,14 @@ func changedPackages(path, before string, warn func(string)) (changedMatrix, err
 			continue
 		}
 
-		old, err := versionAt(before, m.Manifest)
+		old, err := memberVersionAt(before, m.Manifest, root)
 		if err != nil {
 			return changedMatrix{}, err
+		}
+
+		if old == "" {
+			warn(fmt.Sprintf("%s (%s) had no version at %s to compare with; not published", m.Name, m.Manifest, before))
+			continue
 		}
 
 		if old != m.Version {
@@ -72,16 +89,6 @@ func changedPackages(path, before string, warn func(string)) (changedMatrix, err
 	}
 
 	return matrix, nil
-}
-
-// manifestExistsAt reports whether commit has the manifest. The commit must exist.
-func manifestExistsAt(commit, manifest string) bool {
-	spec := commit + ":" + manifest
-	if !strings.HasPrefix(manifest, "./") && !filepath.IsAbs(manifest) {
-		spec = commit + ":./" + manifest
-	}
-
-	return exec.Command("git", "cat-file", "-e", spec).Run() == nil
 }
 
 // dependenciesFirst orders chosen so that a package comes after the chosen packages it depends on
@@ -114,7 +121,7 @@ func dependenciesFirst(chosen, all []member) ([]member, error) {
 		}
 	}
 
-	var out []member
+	out := make([]member, 0, len(chosen))
 	done := map[string]bool{}
 	for len(out) < len(chosen) {
 		var ready []string
@@ -122,6 +129,7 @@ func dependenciesFirst(chosen, all []member) ([]member, error) {
 			if done[name] {
 				continue
 			}
+
 			ok := true
 			for _, dep := range needs[name] {
 				ok = ok && done[dep]
@@ -158,25 +166,25 @@ type dependencyTables struct {
 // `workspace = true` entries through the workspace's [workspace.dependencies].
 func pathDependencies(m member) ([]string, error) {
 	var own dependencyTables
+	var dirs []string
+	var shared map[string]any
+	var sharedDir string
 	if _, err := toml.DecodeFile(m.Manifest, &own); err != nil {
 		return nil, fmt.Errorf("%s: %w", m.Manifest, err)
 	}
 
-	var tables []map[string]any
-	tables = append(tables, own.Dependencies, own.BuildDependencies)
+	tables := []map[string]any{own.Dependencies, own.BuildDependencies}
 	for _, t := range own.Target {
 		tables = append(tables, t.Dependencies, t.BuildDependencies)
 	}
 
-	var dirs []string
-	var shared map[string]any
-	var sharedDir string
 	for _, table := range tables {
 		for name, entry := range table {
 			spec, ok := entry.(map[string]any)
 			if !ok {
 				continue
 			}
+
 			base := m.Dir
 			if spec["workspace"] == true {
 				if shared == nil {

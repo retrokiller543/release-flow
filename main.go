@@ -56,6 +56,9 @@
 //	                                          from commit's, dependencies first; skips 0.0.0,
 //	                                          publish = false and crates new since commit;
 //	                                          fails on members inheriting the version
+//	config-path [config]                      print the release-plz config to use: config, else
+//	                                          release-plz.toml or .release-plz.toml in the
+//	                                          working directory if present, else nothing
 //	pr-prefix [release-plz.toml [branch package]]
 //	                                          print the config's pr_branch_prefix, or
 //	                                          release-plz's default release-plz-. With a
@@ -84,7 +87,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|release-changelog|notes|config|tag-prefix|resolve|members|package|virtual|version-at|changed|pr-prefix|check-prefix ...")
+		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|release-changelog|notes|config|tag-prefix|resolve|members|package|virtual|version-at|changed|config-path|pr-prefix|check-prefix ...")
 	}
 
 	switch cmd, rest := args[0], args[1:]; {
@@ -126,10 +129,12 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+
 		notes, err := sectionNotes(string(text), rest[1])
 		if err != nil {
 			return err
 		}
+
 		fmt.Print(notes)
 
 		return nil
@@ -140,6 +145,7 @@ func run(args []string) error {
 			if len(rest) < 4 {
 				return fmt.Errorf("usage: release-flow config [--package <name>] <in> <out> [key=value...]")
 			}
+
 			pkg, rest = rest[1], rest[2:]
 		}
 
@@ -156,6 +162,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+
 		for _, m := range members {
 			fmt.Printf("%s\t%s\t%t\t%s\n", m.Name, m.Version, m.Publish, m.Manifest)
 		}
@@ -167,9 +174,11 @@ func run(args []string) error {
 		if len(rest) == 3 {
 			field = rest[2]
 		}
+
 		if err := checkPackageName(rest[1]); err != nil {
 			return err
 		}
+
 		m, err := findMember(rest[0], rest[1])
 		if err != nil {
 			return err
@@ -188,11 +197,15 @@ func run(args []string) error {
 	case cmd == "changed" && len(rest) == 2:
 		return printChanged(rest[0], rest[1])
 
+	case cmd == "config-path" && len(rest) <= 1:
+		return printValue(configPath(strings.Join(rest, "")), nil)
+
 	case cmd == "pr-prefix" && (len(rest) <= 1 || len(rest) == 3):
 		path := ""
 		if len(rest) >= 1 {
 			path = rest[0]
 		}
+
 		prefix, err := configPRBranchPrefix(path)
 		if err == nil && len(rest) == 3 {
 			prefix, err = packagePRPrefix(prefix, rest[1], rest[2])
@@ -213,6 +226,7 @@ func printValue(v string, err error) error {
 	if err != nil {
 		return err
 	}
+
 	fmt.Println(v)
 
 	return nil

@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,16 +14,7 @@ import (
 func repoAt(t *testing.T, files map[string]string) (string, func(map[string]string)) {
 	t.Helper()
 	dir := writeTree(t, files)
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-
-		return strings.TrimSpace(string(out))
-	}
+	git := gitIn(t, dir)
 	git("init", "-q")
 	git("add", ".")
 	git("commit", "-q", "-m", "before")
@@ -45,6 +35,8 @@ func repoAt(t *testing.T, files map[string]string) (string, func(map[string]stri
 	}
 }
 
+// changedNames runs changedPackages in the working directory against before and returns the
+// package names of the matrix and the warnings.
 func changedNames(t *testing.T, before string) ([]string, []string, error) {
 	t.Helper()
 	var warnings []string
@@ -102,6 +94,7 @@ func TestChangedInheritingMemberFails(t *testing.T) {
 	}
 }
 
+// The dev dependency of mid on zzz does not order them; ties go by name.
 func TestChangedDependencyOrder(t *testing.T) {
 	dep := func(name, version, deps string) string {
 		return crate(name, `version = "`+version+`"`) + "\n" + deps
@@ -123,7 +116,6 @@ func TestChangedDependencyOrder(t *testing.T) {
 	})
 
 	got, _, err := changedNames(t, before)
-	// The dev dependency of mid on zzz does not order them; ties go by name.
 	want := []string{"bbb", "low", "mid", "aaa", "zzz"}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("got %q, %v; want %q", got, err, want)
@@ -159,10 +151,86 @@ func TestChangedRootPackageAndRun(t *testing.T) {
 	if err != nil || !slices.Equal(got, []string{"root"}) {
 		t.Fatalf("got %q, %v; want [root]", got, err)
 	}
+
 	if err := run([]string{"changed", "Cargo.toml", before}); err != nil {
 		t.Errorf("run changed: %v", err)
 	}
+
 	if err := run([]string{"changed", "Cargo.toml", "deadbeefdeadbeef"}); err == nil {
 		t.Error("a bad commit succeeded")
+	}
+}
+
+func TestChangedSkipsUnpublishableInheritingMember(t *testing.T) {
+	before, edit := repoAt(t, map[string]string{
+		"Cargo.toml":          wsRoot + "\n[workspace.package]\nversion = \"0.1.0\"\n",
+		"crates/a/Cargo.toml": crate("a", `version = "0.1.0"`),
+		"crates/p/Cargo.toml": crate("p", "version.workspace = true\npublish = false"),
+	})
+	edit(map[string]string{"crates/a/Cargo.toml": crate("a", `version = "0.1.1"`)})
+
+	got, warnings, err := changedNames(t, before)
+	if err != nil || !slices.Equal(got, []string{"a"}) || len(warnings) != 0 {
+		t.Fatalf("got %q, %q, %v; want [a] without warnings", got, warnings, err)
+	}
+}
+
+func TestChangedFromWorkspaceVersionToOwn(t *testing.T) {
+	lockstep := map[string]string{
+		"Cargo.toml":          wsRoot + "\n[workspace.package]\nversion = \"0.1.0\"\n",
+		"crates/a/Cargo.toml": crate("a", "version.workspace = true"),
+	}
+	for _, tc := range []struct {
+		name, version string
+		want          []string
+	}{
+		{"bumped", "0.2.0", []string{"a"}},
+		{"same", "0.1.0", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, edit := repoAt(t, lockstep)
+			edit(map[string]string{
+				"Cargo.toml":          wsRoot,
+				"crates/a/Cargo.toml": crate("a", `version = "`+tc.version+`"`),
+			})
+
+			got, warnings, err := changedNames(t, before)
+			if err != nil || !slices.Equal(got, tc.want) || len(warnings) != 0 {
+				t.Fatalf("got %q, %q, %v; want %q without warnings", got, warnings, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestChangedWithoutAnyVersionBeforeWarns(t *testing.T) {
+	before, edit := repoAt(t, map[string]string{
+		"Cargo.toml":          wsRoot,
+		"crates/a/Cargo.toml": crate("a", "version.workspace = true"),
+	})
+	edit(map[string]string{"crates/a/Cargo.toml": crate("a", `version = "0.2.0"`)})
+
+	got, warnings, err := changedNames(t, before)
+	if err != nil || len(got) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], "no version") {
+		t.Fatalf("got %q, %q, %v; want nothing and one warning", got, warnings, err)
+	}
+}
+
+func TestChangedRefusesManifestOutsideWorkingDirectory(t *testing.T) {
+	before, _ := repoAt(t, map[string]string{
+		"Cargo.toml":          wsRoot,
+		"crates/a/Cargo.toml": crate("a", `version = "0.1.0"`),
+	})
+	abs, err := filepath.Abs("Cargo.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := changedPackages(abs, before, func(string) {}); err == nil || !strings.Contains(err.Error(), "not below the working directory") {
+		t.Fatalf("absolute: got %v; want a not-below-the-working-directory error", err)
+	}
+
+	t.Chdir("crates")
+	if _, err := changedPackages("../Cargo.toml", before, func(string) {}); err == nil || !strings.Contains(err.Error(), "not below the working directory") {
+		t.Fatalf("..: got %v; want a not-below-the-working-directory error", err)
 	}
 }

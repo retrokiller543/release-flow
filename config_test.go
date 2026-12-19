@@ -178,3 +178,37 @@ func TestPRPrefixCommand(t *testing.T) {
 		t.Error("a branch without a package succeeded")
 	}
 }
+
+func TestConfigPath(t *testing.T) {
+	dir := writeTree(t, map[string]string{".release-plz.toml": ""})
+	t.Chdir(dir)
+
+	for _, tc := range []struct {
+		name, given, want string
+		extra             string
+	}{
+		{"the given one wins", "mine.toml", "mine.toml", "release-plz.toml"},
+		{"the hidden file", "", ".release-plz.toml", ""},
+		{"release-plz.toml first", "", "release-plz.toml", "release-plz.toml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.extra != "" {
+				if err := os.WriteFile(tc.extra, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Remove(tc.extra) })
+			}
+
+			if got := configPath(tc.given); got != tc.want {
+				t.Fatalf("got %q; want %q", got, tc.want)
+			}
+		})
+	}
+
+	if err := os.Remove(".release-plz.toml"); err != nil {
+		t.Fatal(err)
+	}
+	if got := configPath(""); got != "" {
+		t.Fatalf("without a file: got %q; want none", got)
+	}
+}

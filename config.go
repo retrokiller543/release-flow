@@ -56,6 +56,7 @@ func setWorkspaceKeys(text string, keys [][2]string) (string, error) {
 		if len(out) > 0 {
 			block = append(block, "\n")
 		}
+
 		out = append(block, out...)
 	}
 
@@ -108,6 +109,7 @@ func writePackageConfig(in, out, pkg string, pairs []string) error {
 		if err != nil {
 			return err
 		}
+
 		text = []byte(restricted)
 	}
 
@@ -117,6 +119,22 @@ func writePackageConfig(in, out, pkg string, pairs []string) error {
 	}
 
 	return os.WriteFile(out, []byte(config), 0o644)
+}
+
+// configPath is the release-plz config the actions use: the given one, else release-plz.toml or
+// .release-plz.toml in the working directory if there is one, else none.
+func configPath(given string) string {
+	if given != "" {
+		return given
+	}
+
+	for _, name := range []string{"release-plz.toml", ".release-plz.toml"} {
+		if info, err := os.Stat(name); err == nil && info.Mode().IsRegular() {
+			return name
+		}
+	}
+
+	return ""
 }
 
 // readOptional reads the file at path, or gives no text for an empty path.

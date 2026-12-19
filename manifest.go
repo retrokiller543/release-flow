@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -77,6 +76,16 @@ func readManifest(path string) (manifestFile, error) {
 	var m manifestFile
 	if _, err := toml.DecodeFile(path, &m); err != nil {
 		return m, fmt.Errorf("%s: %w", path, err)
+	}
+
+	return m, nil
+}
+
+// decodeManifest parses the text of the manifest called name.
+func decodeManifest(text, name string) (manifestFile, error) {
+	var m manifestFile
+	if _, err := toml.Decode(text, &m); err != nil {
+		return m, fmt.Errorf("%s: %w", name, err)
 	}
 
 	return m, nil
@@ -183,6 +192,7 @@ func workspaceMembers(path string) ([]member, error) {
 				if matches, err = filepath.Glob(matches[0]); err != nil {
 					return nil, fmt.Errorf("%s: member %q: %w", root, pattern, err)
 				}
+
 				sort.Strings(matches)
 			}
 
@@ -195,6 +205,7 @@ func workspaceMembers(path string) ([]member, error) {
 					if glob {
 						continue
 					}
+
 					return nil, fmt.Errorf("%s: member %q has no Cargo.toml", root, pattern)
 				}
 
@@ -357,28 +368,4 @@ func isVirtual(path string) (bool, error) {
 	}
 
 	return m.Workspace != nil && m.Package == nil, nil
-}
-
-// versionAt prints the package version of the manifest at commit, or 0.0.0 when the commit has no
-// such file (a crate added since). A commit that does not exist is an error.
-func versionAt(commit, manifest string) (string, error) {
-	if out, err := exec.Command("git", "rev-parse", "--verify", "--quiet", commit+"^{commit}").CombinedOutput(); err != nil {
-		return "", fmt.Errorf("%q is not a commit: %s", commit, strings.TrimSpace(string(out)))
-	}
-
-	spec := commit + ":" + manifest
-	if !strings.HasPrefix(manifest, "./") && !filepath.IsAbs(manifest) {
-		spec = commit + ":./" + manifest
-	}
-
-	if err := exec.Command("git", "cat-file", "-e", spec).Run(); err != nil {
-		return "0.0.0", nil
-	}
-
-	out, err := exec.Command("git", "show", spec).Output()
-	if err != nil {
-		return "", fmt.Errorf("git show %s: %w", spec, err)
-	}
-
-	return versionOfText(string(out), spec)
 }
