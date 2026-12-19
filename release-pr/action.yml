@@ -112,7 +112,8 @@ runs:
     # get <config prefix>+<branch, escaped>/<package>/, which neither another package's prefix nor
     # a whole-project one starts with (see packagePRPrefix in onepackage.go), and a config that
     # releases that package alone. release-plz reads the token from GIT_TOKEN, which only it gets:
-    # it pushes the PR branch and opens the PR.
+    # it pushes the PR branch and opens the PR. The package name is an input: for one that does not
+    # fit, only the helper's own message, which quotes it, is printed.
     - name: Open the release PR
       id: pr
       shell: bash
@@ -137,25 +138,27 @@ runs:
           fi
           echo "$1=$2" >> "$GITHUB_OUTPUT"
         }
-        config=$CONFIG
-        if [ -z "$config" ]; then
-          for f in release-plz.toml .release-plz.toml; do
-            if [ -f "$f" ]; then config=$f; break; fi
-          done
-        fi
+        config=$("$rf" config-path "$CONFIG")
+
         if [ -n "$PACKAGE" ]; then
-          if ! inherits=$("$rf" package "$MANIFEST" "$PACKAGE" inherits); then
-            echo "::error::the workspace of $MANIFEST has no package $PACKAGE"; exit 1
+          if ! out=$("$rf" package "$MANIFEST" "$PACKAGE" 2>&1); then
+            echo "::error::$out"; exit 1
           fi
+
+          if ! inherits=$("$rf" package "$MANIFEST" "$PACKAGE" inherits 2>&1); then
+            echo "::error::$inherits"; exit 1
+          fi
+
           if [ "$inherits" = true ]; then
             echo "::error::$PACKAGE inherits the workspace version (version.workspace = true); release it with the workspace, without package"; exit 1
           fi
         fi
+
         if ! resolved=$("$rf" resolve "$MANIFEST" "$config" "$PACKAGE" "$CHANGELOG" "$TAG_PREFIX" 2>&1); then
           echo "::error::$resolved"; exit 1
         fi
-        changelog=${resolved%%$'\n'*}
-        tag_prefix=${resolved#*$'\n'}
+        { IFS= read -r changelog; IFS= read -r tag_prefix; } <<< "$resolved"
+
         if [ -z "$PACKAGE" ]; then
           prefix="$("$rf" pr-prefix "$config")${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}-"
           "$rf" config "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"

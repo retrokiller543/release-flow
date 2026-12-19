@@ -198,6 +198,9 @@ tests_publish_graduation() {
   log_has 'release-plz update --config .*release-plz\.toml --manifest-path Cargo\.toml$'
   log_has 'release-plz set-version 0\.2\.0 '
   log_lacks 'set-version .*@'
+  # The update step gets the github-token, for the remote data of the changelog.
+  env_has '^GIT_TOKEN: release-plz update '
+  lacks "CARGO_REGISTRY_TOKEN on update" '^CARGO_REGISTRY_TOKEN: release-plz update ' "$(cat "$res/log.env")"
   # The github-token reaches git only where it talks to the repository, and never a submodule.
   env_has '^GIT_TOKEN: git fetch --quiet --no-recurse-submodules https://example\.com/o/r\.git master$'
   env_has '^GIT_TOKEN: git ls-remote --tags https://example\.com/o/r\.git '

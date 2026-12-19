@@ -133,17 +133,12 @@ runs:
         output version "$now"
         skip() { echo "::notice::$1"; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0; }
 
-        config=$CONFIG
-        if [ -z "$config" ]; then
-          for f in release-plz.toml .release-plz.toml; do
-            if [ -f "$f" ]; then config=$f; break; fi
-          done
-        fi
+        config=$("$rf" config-path "$CONFIG")
         if ! resolved=$("$rf" resolve "$MANIFEST" "$config" "$PACKAGE" "$CHANGELOG" "$PREFIX" 2>&1); then
           echo "::error::$resolved"; exit 1
         fi
-        changelog=${resolved%%$'\n'*}
-        prefix=${resolved#*$'\n'}
+        { IFS= read -r changelog; IFS= read -r prefix; } <<< "$resolved"
+
         output config "$config"
         output crate "$crate"
         output changelog "$changelog"
@@ -311,6 +306,7 @@ runs:
           "$rf" config "${package_args[@]}" "$CONFIG" "$RUNNER_TEMP/release-plz.toml"
           before=$("$rf" version "$CRATE")
 
+          # shellcheck disable=SC2154 # github_token is set by github-git.sh
           GIT_TOKEN=$github_token release-plz update --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" "${package_args[@]}"
           proposed=$("$rf" version "$CRATE")
 
