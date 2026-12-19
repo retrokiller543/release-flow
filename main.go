@@ -44,6 +44,11 @@
 //	                                          [package], else false
 //	version-at <commit> <Cargo.toml>          print the package version of the manifest at
 //	                                          commit, or 0.0.0 when it does not exist there
+//	changed <Cargo.toml> <commit>             print {"include":[{"package":name},...]}: the
+//	                                          workspace packages whose own version differs
+//	                                          from commit's, dependencies first; skips 0.0.0,
+//	                                          publish = false and crates new since commit;
+//	                                          fails on members inheriting the version
 //	pr-prefix [release-plz.toml [branch package]]
 //	                                          print the config's pr_branch_prefix, or
 //	                                          release-plz's default release-plz-. With a
@@ -71,7 +76,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|release-changelog|notes|config|tag-prefix|members|package|virtual|version-at|pr-prefix|check-prefix ...")
+		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|release-changelog|notes|config|tag-prefix|members|package|virtual|version-at|changed|pr-prefix|check-prefix ...")
 	}
 
 	switch cmd, rest := args[0], args[1:]; {
@@ -176,6 +181,8 @@ func run(args []string) error {
 		}
 		fmt.Println(v)
 		return nil
+	case cmd == "changed" && len(rest) == 2:
+		return printChanged(rest[0], rest[1])
 	case cmd == "pr-prefix" && (len(rest) <= 1 || len(rest) == 3):
 		path := ""
 		if len(rest) >= 1 {
