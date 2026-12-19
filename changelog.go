@@ -43,10 +43,13 @@ func splitSections(lines []string) (head []string, sections []section) {
 }
 
 // parseBody splits a section body into its text before the first heading and its groups, in the
-// order seen.
+// order seen. Link definitions are left out: in the last section they are the file's footer, not
+// part of an entry (see sectionLinks).
 func parseBody(body []string) (intro []string, groups []group) {
 	for _, line := range body {
 		switch {
+		case linkDefinition.MatchString(line):
+			continue
 		case strings.HasPrefix(line, "### "):
 			groups = append(groups, group{heading: line})
 		case len(groups) == 0:
@@ -118,6 +121,9 @@ func foldChangelog(text, version string) (string, error) {
 	body = append(body, "Includes the changes of "+strings.Join(names, ", ")+".", "")
 	for _, g := range groups {
 		body = append(append(append(body, g.heading, ""), g.entries...), "")
+	}
+	if links := sectionLinks(sections[target].body); len(links) > 0 {
+		body = append(append(body, links...), "")
 	}
 	sections[target].body = body
 
@@ -239,6 +245,18 @@ func promoteUnreleased(text, version, date string) (string, error) {
 	}
 
 	return strings.Join(append(out, footer...), "\n"), nil
+}
+
+// sectionLinks returns the link definitions of a section body, which a rewritten body keeps last.
+func sectionLinks(body []string) []string {
+	var links []string
+	for _, line := range body {
+		if linkDefinition.MatchString(line) {
+			links = append(links, line)
+		}
+	}
+
+	return links
 }
 
 func trimBlankLines(lines []string) []string {

@@ -336,6 +336,72 @@ func TestPromoteUnreleasedKeepsLinksLast(t *testing.T) {
 	}
 }
 
+// A hand-written changelog's link definitions end the file, inside its last section. When that is a
+// pre-release folded into its stable version, they stay where they are and out of the stable
+// section and its notes.
+func TestFoldKeepsLinkDefinitionsOutOfTheStableSection(t *testing.T) {
+	const links = "[Unreleased]: https://example.com/compare/v0.1.0...HEAD\n[0.0.1]: https://example.com/v0.0.1\n"
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write := func(text string) {
+		if err := os.WriteFile("c.md", []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() string {
+		text, err := os.ReadFile("c.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	runAll := func(commands ...[]string) {
+		for _, args := range commands {
+			if err := run(args); err != nil {
+				t.Fatalf("%q: %v", args, err)
+			}
+		}
+	}
+	rcSection := "## [0.1.0-rc.1] - 2026-12-01\n\n### Added\n\n- thing\n\n"
+	stable := "## [0.1.0] - 2026-12-19\n\nIncludes the changes of 0.1.0-rc.1.\n\n### Added\n\n- thing\n\n"
+	want := "# Changelog\n\n## [Unreleased]\n\n" + stable + rcSection + links
+
+	// The release PRs of 0.1.0-rc.1, then of 0.1.0.
+	write("# Changelog\n\n## [Unreleased]\n\n### Added\n\n- thing\n\n" + links)
+	runAll(
+		[]string{"release-changelog", "c.md", "0.1.0-rc.1", "2026-12-01"},
+		[]string{"release-changelog", "c.md", "0.1.0", "2026-12-19"},
+		[]string{"fold-changelog", "c.md", "0.1.0"},
+	)
+	if got := read(); got != want {
+		t.Errorf("release PRs: got\n%q\nwant\n%q", got, want)
+	}
+	notes, err := sectionNotes(read(), "0.1.0")
+	if err != nil || strings.Contains(notes, "]: ") {
+		t.Errorf("notes (%v) carry link definitions:\n%s", err, notes)
+	}
+
+	// The graduation of 0.1.0-rc.1 merged into the default branch.
+	write("# Changelog\n\n## [Unreleased]\n\n" + rcSection + links)
+	runAll([]string{"graduate-changelog", "--promote", "c.md", "0.1.0", "2026-12-19"})
+	want = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\nIncludes the changes of 0.1.0-rc.1.\n\n### Added\n\n- thing\n\n" + rcSection + links
+	if got := read(); got != want {
+		t.Errorf("graduation: got\n%q\nwant\n%q", got, want)
+	}
+}
+
+// Link definitions in the stable section itself, when it is the last one, stay last in it.
+func TestFoldKeepsTheTargetsLinkDefinitions(t *testing.T) {
+	const links = "[0.2.0]: https://example.com/v0.2.0\n"
+	in := head + rc2 + "## [0.2.0] - 2026-12-03\n\n### Fixed\n\n- own fix\n\n" + links
+	want := head + rc2 + "## [0.2.0] - 2026-12-03\n\nIncludes the changes of 0.2.0-rc.2.\n\n" +
+		"### Fixed\n\n- own fix\n- *(schema)* second fix ([#21](https://example.com/21))\n- *(cli)* shared fix\n\n" + links
+	got, err := foldChangelog(in, "0.2.0")
+	if err != nil || got != want {
+		t.Errorf("got (%v):\n%q\nwant:\n%q", err, got, want)
+	}
+}
+
 func TestEditFileRefusesSymlinksAndOutsidePaths(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "CHANGELOG.md")
 	if err := os.WriteFile(outside, []byte("# Changelog\n\n## [Unreleased]\n\n- x\n"), 0o644); err != nil {
