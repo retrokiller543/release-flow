@@ -83,12 +83,9 @@ func writeConfig(in, out string, pairs []string) error {
 // writePackageConfig is writeConfig for a config restricted to release the one package pkg (see
 // onePackageConfig) before the pairs are set; pkg may be empty for no restriction.
 func writePackageConfig(in, out, pkg string, pairs []string) error {
-	var text []byte
-	if in != "" {
-		var err error
-		if text, err = os.ReadFile(in); err != nil {
-			return err
-		}
+	text, err := readOptional(in)
+	if err != nil {
+		return err
 	}
 
 	var keys [][2]string
@@ -114,6 +111,15 @@ func writePackageConfig(in, out, pkg string, pairs []string) error {
 	}
 
 	return os.WriteFile(out, []byte(config), 0o644)
+}
+
+// readOptional reads the file at path, or gives no text for an empty path.
+func readOptional(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+
+	return os.ReadFile(path)
 }
 
 // defaultPRBranchPrefix is release-plz's own default for pr_branch_prefix.

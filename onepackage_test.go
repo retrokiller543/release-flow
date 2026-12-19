@@ -47,19 +47,22 @@ func releaseEnabled(t *testing.T, text string) []string {
 }
 
 func TestOnePackageConfig(t *testing.T) {
+	// names is the tag name and the release name the config ends up with, which are the same; an
+	// empty one means the config sets its own and the test checks only that they are set.
+	const names = defaultTagTemplate
 	for _, tc := range []struct {
-		name, file, pkg, tag, release string
+		name, file, pkg, names string
 	}{
-		{"empty config", "", "upwell-live", "{{ package }}-v{{ version }}", "{{ package }}-v{{ version }}"},
-		{"aquifer, its preset names", "aquifer.toml", "aquifer", "v{{ version }}", "v{{ version }}"},
-		{"aquifer companion crate", "aquifer.toml", "aquifer-macros", "{{ package }}-v{{ version }}", "{{ package }}-v{{ version }}"},
-		{"aquifer unlisted crate", "aquifer.toml", "other", "{{ package }}-v{{ version }}", "{{ package }}-v{{ version }}"},
-		{"upwell-security", "security.toml", "upwell-security", "", ""},
-		{"upwell-utils root", "utils-root.toml", "upwell-live", "{{ package }}-v{{ version }}", "{{ package }}-v{{ version }}"},
-		{"upwell-utils live", "utils-live.toml", "upwell-live", "{{ package }}-v{{ version }}", "{{ package }}-v{{ version }}"},
-		{"upwell-utils format", "utils-format.toml", "upwell-format", "{{ package }}-v{{ version }}", "{{ package }}-v{{ version }}"},
-		{"upwell-utils secret", "utils-secret.toml", "upwell-secret", "{{ package }}-v{{ version }}", "{{ package }}-v{{ version }}"},
-		{"another crate from a per-crate file", "utils-live.toml", "upwell-format", "{{ package }}-v{{ version }}", "{{ package }}-v{{ version }}"},
+		{"empty config", "", "upwell-live", names},
+		{"aquifer, its preset names", "aquifer.toml", "aquifer", "v{{ version }}"},
+		{"aquifer companion crate", "aquifer.toml", "aquifer-macros", names},
+		{"aquifer unlisted crate", "aquifer.toml", "other", names},
+		{"upwell-security", "security.toml", "upwell-security", ""},
+		{"upwell-utils root", "utils-root.toml", "upwell-live", names},
+		{"upwell-utils live", "utils-live.toml", "upwell-live", names},
+		{"upwell-utils format", "utils-format.toml", "upwell-format", names},
+		{"upwell-utils secret", "utils-secret.toml", "upwell-secret", names},
+		{"another crate from a per-crate file", "utils-live.toml", "upwell-format", names},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := ""
@@ -82,8 +85,8 @@ func TestOnePackageConfig(t *testing.T) {
 			if !tagOK || !nameOK {
 				t.Fatalf("tag and release names must be set\n%s", got)
 			}
-			if tc.tag != "" && (gotTag != tc.tag || gotName != tc.release) {
-				t.Errorf("names = %q, %q; want %q, %q", gotTag, gotName, tc.tag, tc.release)
+			if tc.names != "" && (gotTag != tc.names || gotName != tc.names) {
+				t.Errorf("names = %q, %q; want %q", gotTag, gotName, tc.names)
 			}
 
 			again, err := onePackageConfig(got, tc.pkg)
@@ -201,9 +204,17 @@ func TestPackagePRPrefix(t *testing.T) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 
-	// No crate's or branch's prefix starts another's, nor a whole-project prefix (as release-pr
-	// sanitises the branch) a package's, or the other way round; branches that sanitise alike
-	// stay apart.
+	for _, bad := range [][2]string{{"master", ""}, {"master", "a/b"}, {"", "a"}} {
+		if got, err := packagePRPrefix("p-", bad[0], bad[1]); err == nil {
+			t.Errorf("%q: got %q; want an error", bad, got)
+		}
+	}
+}
+
+// No crate's or branch's prefix starts another's, nor a whole-project prefix (as release-pr
+// sanitises the branch) a package's, or the other way round; branches that sanitise alike stay
+// apart.
+func TestPackagePRPrefixesDoNotOverlap(t *testing.T) {
 	branches := []string{"master", "master-x", "master-x/a", "release/a", "release-a", "release_a", "release_2Fa", "feat/ä"}
 	var prefixes []string
 	for _, branch := range branches {
@@ -232,12 +243,6 @@ func TestPackagePRPrefix(t *testing.T) {
 			if strings.HasPrefix(p, whole) || strings.HasPrefix(whole, p) {
 				t.Errorf("the whole-project prefix %q and the package prefix %q overlap", whole, p)
 			}
-		}
-	}
-
-	for _, bad := range [][2]string{{"master", ""}, {"master", "a/b"}, {"", "a"}} {
-		if got, err := packagePRPrefix("p-", bad[0], bad[1]); err == nil {
-			t.Errorf("%q: got %q; want an error", bad, got)
 		}
 	}
 }

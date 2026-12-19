@@ -63,8 +63,12 @@ func crate(name, version string) string {
 	return "[package]\nname = \"" + name + "\"\n" + version + "\n"
 }
 
-func TestWorkspaceMembers(t *testing.T) {
-	dir := writeTree(t, map[string]string{
+// memberTree writes a workspace of members of every kind: globbed, listed, excluded, inheriting
+// the version and unpublishable.
+func memberTree(t *testing.T) string {
+	t.Helper()
+
+	return writeTree(t, map[string]string{
 		"Cargo.toml":            "[workspace]\nmembers = [\"crates/*\", \"tools/cli\"]\nexclude = [\"crates/old\"]\n\n[workspace.package]\nversion = \"0.5.0\"\n",
 		"crates/a/Cargo.toml":   crate("a", "version = \"0.1.0\""),
 		"crates/b/Cargo.toml":   crate("b", "version.workspace = true"),
@@ -74,6 +78,10 @@ func TestWorkspaceMembers(t *testing.T) {
 		"crates/notes/readme":   "not a crate",
 		"tools/cli/Cargo.toml":  crate("cli", ""),
 	})
+}
+
+func TestWorkspaceMembers(t *testing.T) {
+	dir := memberTree(t)
 
 	members, err := workspaceMembers(filepath.Join(dir, "Cargo.toml"))
 	if err != nil {
@@ -88,8 +96,15 @@ func TestWorkspaceMembers(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q; want %q", got, want)
 	}
+}
 
-	// A member's manifest resolves to the same workspace.
+func TestWorkspaceMembersFromAMember(t *testing.T) {
+	dir := memberTree(t)
+
+	members, err := workspaceMembers(filepath.Join(dir, "Cargo.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	again, err := workspaceMembers(filepath.Join(dir, "crates/a/Cargo.toml"))
 	if err != nil || len(again) != len(members) {
 		t.Fatalf("from a member: %d members, %v; want %d", len(again), err, len(members))

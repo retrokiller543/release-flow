@@ -166,20 +166,31 @@ func TestSectionNotes(t *testing.T) {
 	}
 }
 
-func TestRunFoldsTheFileInPlace(t *testing.T) {
+// runOnChangelog writes text to CHANGELOG.md in a new working directory, runs the command cmd
+// on it with args after the file's path, and returns the file's text.
+func runOnChangelog(t *testing.T, text, cmd string, args ...string) string {
+	t.Helper()
 	dir := t.TempDir()
 	t.Chdir(dir)
 	path := filepath.Join(dir, "CHANGELOG.md")
-	if err := os.WriteFile(path, []byte(head+"## [0.2.0] - 2026-12-03\n\n### Fixed\n\n- last fix\n\n"+rc1+old), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(append([]string{cmd, path}, args...)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := run([]string{"fold-changelog", path, "0.2.0"}); err != nil {
-		t.Fatal(err)
-	}
+	return string(out)
+}
 
-	out, _ := os.ReadFile(path)
-	if !strings.Contains(string(out), "Includes the changes of 0.2.0-rc.1.") {
+func TestRunFoldsTheFileInPlace(t *testing.T) {
+	out := runOnChangelog(t, head+"## [0.2.0] - 2026-12-03\n\n### Fixed\n\n- last fix\n\n"+rc1+old, "fold-changelog", "0.2.0")
+
+	if !strings.Contains(out, "Includes the changes of 0.2.0-rc.1.") {
 		t.Errorf("not folded:\n%s", out)
 	}
 }
@@ -246,17 +257,9 @@ func TestGraduateUsesUnreleasedEntries(t *testing.T) {
 }
 
 func TestRunReleaseChangelog(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	path := filepath.Join(dir, "CHANGELOG.md")
-	if err := os.WriteFile(path, []byte("# Changelog\n\n## [Unreleased]\n\n- x\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := run([]string{"release-changelog", path, "0.1.0", "2026-12-19"}); err != nil {
-		t.Fatal(err)
-	}
-	out, _ := os.ReadFile(path)
-	if string(out) != "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n- x\n" {
+	out := runOnChangelog(t, "# Changelog\n\n## [Unreleased]\n\n- x\n", "release-changelog", "0.1.0", "2026-12-19")
+
+	if out != "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n- x\n" {
 		t.Errorf("got %q", out)
 	}
 }

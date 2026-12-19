@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +13,15 @@ import (
 // packageName is what a Cargo package may be called; it is checked before a name is written into a
 // config or a branch name.
 var packageName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// checkPackageName fails for a name a Cargo package can't have.
+func checkPackageName(pkg string) error {
+	if !packageName.MatchString(pkg) {
+		return fmt.Errorf("%q is not a package name", pkg)
+	}
+
+	return nil
+}
 
 // A `{{ name }}` placeholder of a tag or release name template.
 var placeholder = regexp.MustCompile(`\{\{\s*([^{}]*?)\s*\}\}`)
@@ -46,22 +54,27 @@ func (c releaseConfig) find(name string) int {
 func (c releaseConfig) stringKey(i int, key string) (value string, ok bool, err error) {
 	if i >= 0 {
 		if v, set := c.Package[i][key]; set {
-			s, isString := v.(string)
-			if !isString {
-				return "", false, fmt.Errorf("%s of package %v must be a string, not %v", key, c.Package[i]["name"], v)
-			}
-			return s, true, nil
+			value, err = asString(v, fmt.Sprintf("%s of package %v", key, c.Package[i]["name"]))
+			return value, err == nil, err
 		}
 	}
+
 	if v, set := c.Workspace[key]; set {
-		s, isString := v.(string)
-		if !isString {
-			return "", false, fmt.Errorf("workspace %s must be a string, not %v", key, v)
-		}
-		return s, true, nil
+		value, err = asString(v, "workspace "+key)
+		return value, err == nil, err
 	}
 
 	return "", false, nil
+}
+
+// asString returns v as a string, or an error that says what v is.
+func asString(v any, what string) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("%s must be a string, not %v", what, v)
+	}
+
+	return s, nil
 }
 
 // defaultTagTemplate is the tag name of a package of a workspace that has no git_tag_name.
@@ -97,8 +110,8 @@ func checkTagTemplate(template string) error {
 // tagPrefix returns the tag prefix of a package: its git_tag_name without the closing version,
 // from the package's block, else the [workspace] table, else `<package>-v`.
 func tagPrefix(text, pkg string) (string, error) {
-	if !packageName.MatchString(pkg) {
-		return "", fmt.Errorf("%q is not a package name", pkg)
+	if err := checkPackageName(pkg); err != nil {
+		return "", err
 	}
 	config, err := parseReleaseConfig(text)
 	if err != nil {
@@ -133,12 +146,9 @@ func templatePrefix(template, pkg string) (string, error) {
 
 // configTagPrefix reads tagPrefix from the config at path (none when path is empty).
 func configTagPrefix(path, pkg string) (string, error) {
-	var text []byte
-	if path != "" {
-		var err error
-		if text, err = os.ReadFile(path); err != nil {
-			return "", err
-		}
+	text, err := readOptional(path)
+	if err != nil {
+		return "", err
 	}
 
 	prefix, err := tagPrefix(string(text), pkg)
@@ -156,8 +166,8 @@ func configTagPrefix(path, pkg string) (string, error) {
 // workspace with one release-enabled package `v<version>`. The result is unchanged by a second
 // run.
 func onePackageConfig(text, pkg string) (string, error) {
-	if !packageName.MatchString(pkg) {
-		return "", fmt.Errorf("%q is not a package name", pkg)
+	if err := checkPackageName(pkg); err != nil {
+		return "", err
 	}
 	config, err := parseReleaseConfig(text)
 	if err != nil {
@@ -289,8 +299,8 @@ func checkReleasesOnly(text, pkg string) error {
 //     the escaped branches are equal, so the branches are; a package name holds no `/` either, so
 //     then the packages are equal too.
 func packagePRPrefix(prefix, branch, pkg string) (string, error) {
-	if !packageName.MatchString(pkg) {
-		return "", fmt.Errorf("%q is not a package name", pkg)
+	if err := checkPackageName(pkg); err != nil {
+		return "", err
 	}
 	if branch == "" {
 		return "", fmt.Errorf("the branch is empty")
