@@ -36,3 +36,17 @@ jobs:
                       open(f"{sys.argv[1]}/{action}-{i}.sh", "w").write("#!/usr/bin/env bash\n" + body)
           PY
           shellcheck -S warning "$RUNNER_TEMP"/sh/*.sh
+
+  # The actions' scripts run against temporary git repositories, with release-plz, gh and git
+  # stubbed on PATH; the helper is built from this checkout.
+  actions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: shellcheck the test scripts
+        run: shellcheck -S warning scripts/*.sh scripts/test-actions/*.sh scripts/test-actions/bin/*
+      - name: Run the actions against stubbed tools
+        run: scripts/test-actions.sh

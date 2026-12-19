@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# A release-plz that logs its argv and does what the actions rely on, in files and on the remote:
+#   set-version [pkg@]X: sets the version of the package (or the root manifest, and then renames
+#     its changelog section).
+#   update: sets the version to $STUB_UPDATE_TO when given.
+#   release-pr: with $STUB_PR_VERSION, writes the changelog section (no package) and pushes the PR branch <pr_branch_prefix>stub with that
+#     version and prints it as JSON; otherwise it proposes nothing.
+#   release: unless --dry-run, tags the released crate with its config's git_tag_name and pushes
+#     the tag.
+set -euo pipefail
+echo "release-plz $*" >> "$LOG"
+cmd=$1; shift
+manifest=Cargo.toml config="" package=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case ${args[i]} in
+    --manifest-path) manifest=${args[i + 1]} ;;
+    --config) config=${args[i + 1]} ;;
+    --package) package=${args[i + 1]} ;;
+  esac
+done
+dry=false
+for a in "${args[@]}"; do [ "$a" = --dry-run ] && dry=true; done
+
+target() { if [ -n "$1" ]; then "$RF_REAL" package "$manifest" "$1" manifest; else echo "$manifest"; fi; }
+setver() { sed -i "0,/^version = .*/s//version = \"$2\"/" "$1"; }
+
+case $cmd in
+  set-version)
+    spec=${args[0]}
+    if [[ $spec == *@* ]]; then
+      setver "$(target "${spec%@*}")" "${spec#*@}"
+    else
+      # Like release-plz, rename the changelog section of the version it replaces.
+      old=$("$RF_REAL" version "$manifest")
+      setver "$manifest" "$spec"
+      if [ -f CHANGELOG.md ]; then sed -i "s/^## \\[$old\\]/## [$spec]/" CHANGELOG.md; fi
+    fi ;;
+  update)
+    if [ -n "${STUB_UPDATE_TO:-}" ]; then setver "$(target "$package")" "$STUB_UPDATE_TO"; fi ;;
+  release-pr)
+    if [ -z "${STUB_PR_VERSION:-}" ]; then echo '{"prs":[]}'; exit 0; fi
+    prefix=$(sed -n 's/^pr_branch_prefix = "\(.*\)"$/\1/p' "$config")
+    head="${prefix}stub"
+    rel=$(target "$package")
+    clone=$(mktemp -d "$RUNNER_TEMP/stub-pr.XXXXXX")
+    "$REAL_GIT" clone -q "$("$REAL_GIT" remote get-url origin)" "$clone"
+    "$REAL_GIT" -C "$clone" switch -q -c "$head"
+    setver "$clone/$rel" "$STUB_PR_VERSION"
+    # Without a package release-plz writes the version's changelog section.
+    if [ -z "$package" ] && [ -f "$clone/CHANGELOG.md" ]; then
+      sed -i "0,/^## \\[/s//## [$STUB_PR_VERSION] - 2026-12-19\\n\\n- a change\\n\\n## [/" "$clone/CHANGELOG.md"
+    fi
+    "$REAL_GIT" -C "$clone" commit -qam "chore: release"
+    "$REAL_GIT" -C "$clone" push -q origin "$head"
+    printf '{"prs":[{"head_branch":"%s","number":%s,"html_url":"https://example.com/o/r/pull/%s"}]}\n' "$head" "${NEW_PR:-7}" "${NEW_PR:-7}" ;;
+  release)
+    if [ "$dry" = true ]; then exit 0; fi
+    # The crate released: the one [[package]] config names, else the root.
+    name=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$config" | head -n 1)
+    template=$(sed -n 's/^git_tag_name = "\(.*\)"$/\1/p' "$config" | head -n 1)
+    version=$("$RF_REAL" package "$manifest" "$name" version 2> /dev/null || "$RF_REAL" version "$manifest")
+    tag=${template:-"v{{ version }}"}
+    tag=${tag//\{\{ package \}\}/$name}
+    tag=${tag//\{\{ version \}\}/$version}
+    "$REAL_GIT" tag "$tag"
+    "$REAL_GIT" push -q origin "refs/tags/$tag" ;;
+esac
