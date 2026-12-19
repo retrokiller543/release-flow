@@ -143,7 +143,7 @@ looping over all crates (one failure hides the rest).
 - [x] **T9 — `changed` action** — tier: standard; depends on: T8; files: `changed/action.yml`,
   `.github/workflows/ci.yml` (shellcheck list); done when: outputs `matrix` and `any` with
   decide's skips; shellcheck clean.
-- [ ] **T10 — docs for `changed`** — tier: junior; depends on: T9; files: `README.md`; done when:
+- [x] **T10 — docs for `changed`** — tier: junior; depends on: T9; files: `README.md`; done when:
   the full example workflow and upwell-utils migration notes are in.
 - [ ] **T11 — adopt in upwell-utils** — tier: standard; depends on: T7 (and T10 for the matrix);
   repository upwell-rs/upwell-utils, on the T3 branch of plan 2026-12-19-upwell-utils; files:
