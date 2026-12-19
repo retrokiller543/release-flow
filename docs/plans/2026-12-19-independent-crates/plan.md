@@ -110,37 +110,37 @@ looping over all crates (one failure hides the rest).
 
 ## Tasks
 
-- [ ] **T1 — workspace members, inherited versions, `version-at`** — tier: standard; files:
+- [x] **T1 — workspace members, inherited versions, `version-at`** — tier: standard; files:
   `manifest.go`, `main.go`, `manifest_test.go`; done when: members (globs, `exclude`, root package
   plus members, `publish = false`, inherited `version.workspace = true`) resolve, `version-at`
   prints 0.0.0 for a missing file and errors on a bad commit, existing tests pass unchanged.
-- [ ] **T2 — one-crate config and tag-prefix derivation** — tier: standard; depends on: T1; files:
+- [x] **T2 — one-crate config and tag-prefix derivation** — tier: standard; depends on: T1; files:
   `config.go`, `main.go`, `config_test.go`; done when: for an empty config, aquifer's config and
   upwell-utils' configs the output parses and has exactly one release-enabled package with tag and
   release names set; applying twice changes nothing; preset names are kept; a `git_tag_name` not
   ending in the version is an error.
-- [ ] **T3 — `release-changelog`, graduation from Unreleased, package-aware `pr-prefix`** — tier:
+- [x] **T3 — `release-changelog`, graduation from Unreleased, package-aware `pr-prefix`** — tier:
   standard; files: `changelog.go`, `config.go`, `main.go`, `changelog_test.go`, `config_test.go`;
   done when: promotion (entries, empty Unreleased, existing section, no Unreleased) and graduation
   with Unreleased content are tested; prefixes for `a`/`a-b` and two packages never prefix each
   other; the package-less prefix is byte-identical to today's.
-- [ ] **T4 — release-pr** — tier: senior; depends on: T1, T2, T3; files: `release-pr/action.yml`;
+- [x] **T4 — release-pr** — tier: senior; depends on: T1, T2, T3; files: `release-pr/action.yml`;
   done when: `package` resolution, `--package`, `pkg@` set-version, new prefix, first-release
   fallback PR, changelog promotion and an ERR trap that tolerates no PR are in; shellcheck clean;
   with no `package` the commands and outputs are identical.
-- [ ] **T5 — publish** — tier: senior; depends on: T1, T2, T3; files: `publish/action.yml`; done
+- [x] **T5 — publish** — tier: senior; depends on: T1, T2, T3; files: `publish/action.yml`; done
   when: decide and resume use `version-at` with the 0.0.0 skip first, update/release use the
   one-crate config, `pkg@` set-version, promotion on graduation, push retry; shellcheck clean;
   no-`package` path unchanged.
-- [ ] **T6 — check** — tier: junior; depends on: T1; files: `check/action.yml`; done when:
+- [x] **T6 — check** — tier: junior; depends on: T1; files: `check/action.yml`; done when:
   `package` input works and a virtual workspace checks each member.
-- [ ] **T7 — docs for one package** — tier: standard; depends on: T4, T5, T6; files: `README.md`;
+- [x] **T7 — docs for one package** — tier: standard; depends on: T4, T5, T6; files: `README.md`;
   done when: the inputs table, the "independent crates" section (hand-kept list) and tag advice
   match the actions.
-- [ ] **T8 — `changed` command** — tier: standard; depends on: T1; files: `changed.go`,
+- [x] **T8 — `changed` command** — tier: standard; depends on: T1; files: `changed.go`,
   `changed_test.go`, `main.go`; done when: tested against temp git repos (one bumped, one added at
   0.0.0, one added at 0.1.0, an inheriting member errors, dependency order).
-- [ ] **T9 — `changed` action** — tier: standard; depends on: T8; files: `changed/action.yml`,
+- [x] **T9 — `changed` action** — tier: standard; depends on: T8; files: `changed/action.yml`,
   `.github/workflows/ci.yml` (shellcheck list); done when: outputs `matrix` and `any` with
   decide's skips; shellcheck clean.
 - [ ] **T10 — docs for `changed`** — tier: junior; depends on: T9; files: `README.md`; done when:
@@ -172,4 +172,12 @@ against the same SHA in dry mode where possible; compare tags, titles, branch pr
 
 ## Deviations
 
-None yet.
+- Branch names carry no issue number (release-flow has no issue for this work): `feat/release/one-package`, `feat/release/changed-matrix`.
+- The `dry-run` publish input (answered yes in Q30) is built in T5 and documented in T7.
+- T1–T3 run one after another in one implementer: all three edit `main.go`.
+- T1–T3 add these CLI commands for the actions: `members <Cargo.toml>`, `package <Cargo.toml> <name> [manifest|dir|changelog|version|publish]`, `version-at <commit> <Cargo.toml>` (run from the repo root, on a manifest with its own version), `config [--package <name>] <in> <out> [key=value...]` (`--package` must come first), `tag-prefix <config> <package>`, `release-changelog <file> <version> <date>`, `pr-prefix [config [branch package]]`. Package names must match `[A-Za-z0-9_-]+`; the default tag template is `{{ package }}-v{{ version }}`; a member without `version` counts as 0.0.0 and unpublishable; member globs use Go's `filepath.Glob` (`**` acts as `*`).
+- PR 1 will land somewhat over 1000 code lines: T1–T3 alone are ~700 Go lines; the action steps follow.
+- T8 (on `feat/release/changed-matrix`, c5ee6e8): `changed <Cargo.toml> <commit>` prints only `{"include":[…]}`; T9's action derives `any` from it. Warnings go to stderr as `::warning::`. A bad commit is an error; dependency order uses normal and build path dependencies (also via `[workspace.dependencies]`); a cycle among changed packages is an error.
+- T4 (103c63c): the first-release fallback runs only with a package (no-package runs keep today's "nothing new to release" stop); a 0.0.0 package without `version` fails asking for one. The fallback creates the branch, sets the version, pushes, opens the PR, and only then closes older PRs with the same prefix (a failed run leaves the old PR in place); it does not apply `pr_labels`/`pr_draft`. Changelog promotion runs only with a package. With a package the tag prefix comes from the written one-package config unless `tag-prefix` is given. The ERR trap closes a known PR as today, or deletes a pushed fallback branch when no PR exists yet.
+- Follow-up for review: `package` has no `inherits` field, so release-pr does not reject a package with `version.workspace = true`.
+- T5 (4289819): without a package, decide keeps today's `git show "$BEFORE:$MANIFEST"` (identical commands), so fault 2 stays for package-less callers whose root manifest is added in the push; `version-at` is used only with a package. With a package: 0.0.0 skip first, an inheriting member is an error, a manifest missing at BEFORE warns and skips, `publish = false` skips. The graduation push retry also applies without a package: a rejected push used to fail the job and now retries (up to 3 times, redoing the graduation on the fresh head, erroring if the crate moved meanwhile); this is the one behaviour change without a package. An explicit `tag-prefix`/`changelog` wins over derivation. `dry-run` commits and rebases locally but never pushes, runs `release-plz release --dry-run`, and only reads GitHub releases; `published` reports what a real run would publish. A `manifest` given as an absolute path does not work with `package`.
