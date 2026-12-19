@@ -311,7 +311,7 @@ runs:
           "$rf" config "${package_args[@]}" "$CONFIG" "$RUNNER_TEMP/release-plz.toml"
           before=$("$rf" version "$CRATE")
 
-          release-plz update --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" "${package_args[@]}"
+          GIT_TOKEN=$github_token release-plz update --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" "${package_args[@]}"
           proposed=$("$rf" version "$CRATE")
 
           if [ "$proposed" != "$STABLE" ]; then

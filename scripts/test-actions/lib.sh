@@ -137,14 +137,14 @@ act() {
   tokens_only_where_needed
 }
 
-# tokens_only_where_needed: the github-token reaches only release-plz where it pushes or calls
-# GitHub (release-pr, release), gh, and git fetching from, pushing to or listing the repository
+# tokens_only_where_needed: the github-token reaches only release-plz where it pushes, calls
+# GitHub or fills the changelog's remote data (update, release-pr, release), gh, and git fetching from, pushing to or listing the repository
 # (github_git); the crates.io token only `release-plz release`. The helper gets none.
 tokens_only_where_needed() {
   local env_log
   env_log=$(cat "$res/log.env")
   lacks "GIT_TOKEN elsewhere" '^GIT_TOKEN: ' \
-    "$(grep -Ev '^GIT_TOKEN: (release-plz release(-pr)? |git (fetch|push|ls-remote) .*https://example\.com/o/r\.git)' <<< "$env_log")"
+    "$(grep -Ev '^GIT_TOKEN: (release-plz (update|release(-pr)?) |git (fetch|push|ls-remote) .*https://example\.com/o/r\.git)' <<< "$env_log")"
   lacks "GH_TOKEN elsewhere" '^GH_TOKEN: ' "$(grep -Ev '^GH_TOKEN: gh ' <<< "$env_log")"
   lacks "CARGO_REGISTRY_TOKEN elsewhere" '^CARGO_REGISTRY_TOKEN: ' \
     "$(grep -Ev '^CARGO_REGISTRY_TOKEN: release-plz release ' <<< "$env_log")"
