@@ -15,6 +15,14 @@
 //	notes <CHANGELOG.md> <version>            print the version's changelog section
 //	config <in> <out> [key=value...]          write a release-plz config with [workspace]
 //	                                          keys set; in may be empty
+//	members <Cargo.toml>                      list the workspace's packages, one per line:
+//	                                          name, version, publish (true/false), manifest
+//	                                          (tab separated); a member's Cargo.toml works
+//	package <Cargo.toml> <name> [field]       print a field of the workspace package name:
+//	                                          manifest (default), dir, changelog, version or
+//	                                          publish; an unknown name lists the valid ones
+//	version-at <commit> <Cargo.toml>          print the package version of the manifest at
+//	                                          commit, or 0.0.0 when it does not exist there
 //	pr-prefix [release-plz.toml]              print the config's pr_branch_prefix, or
 //	                                          release-plz's default release-plz-
 package main
@@ -33,7 +41,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|notes|config|pr-prefix ...")
+		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|notes|config|members|package|version-at|pr-prefix ...")
 	}
 
 	switch cmd, rest := args[0], args[1:]; {
@@ -82,6 +90,37 @@ func run(args []string) error {
 		return nil
 	case cmd == "config" && len(rest) >= 2:
 		return writeConfig(rest[0], rest[1], rest[2:])
+	case cmd == "members" && len(rest) == 1:
+		members, err := workspaceMembers(rest[0])
+		if err != nil {
+			return err
+		}
+		for _, m := range members {
+			fmt.Printf("%s\t%s\t%t\t%s\n", m.Name, m.Version, m.Publish, m.Manifest)
+		}
+		return nil
+	case cmd == "package" && (len(rest) == 2 || len(rest) == 3):
+		field := "manifest"
+		if len(rest) == 3 {
+			field = rest[2]
+		}
+		m, err := findMember(rest[0], rest[1])
+		if err != nil {
+			return err
+		}
+		value, err := memberField(m, field)
+		if err != nil {
+			return err
+		}
+		fmt.Println(value)
+		return nil
+	case cmd == "version-at" && len(rest) == 2:
+		v, err := versionAt(rest[0], rest[1])
+		if err != nil {
+			return err
+		}
+		fmt.Println(v)
+		return nil
 	case cmd == "pr-prefix" && len(rest) <= 1:
 		path := ""
 		if len(rest) == 1 {
