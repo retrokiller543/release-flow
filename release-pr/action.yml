@@ -113,8 +113,9 @@ runs:
     # base branch gets its own prefix: the config's pr_branch_prefix (release-plz's default
     # release-plz- without one) plus the branch. A release PR into one branch never replaces
     # another's, and publish recognises all of them by the config's prefix. A package's release PRs
-    # get <config prefix><branch>/<package>/, which no other package's prefix starts with, and a
-    # config that releases that package alone.
+    # get <config prefix>+<branch, escaped>/<package>/, which neither another package's prefix nor
+    # a whole-project one starts with (see packagePRPrefix in config.go), and a config that
+    # releases that package alone. release-plz reads the token from GIT_TOKEN.
     - name: Open the release PR
       id: pr
       shell: bash
@@ -129,6 +130,14 @@ runs:
       run: |
         set -euo pipefail
         rf=$RUNNER_TEMP/release-flow
+        # output <name> <value>: add a step output. A line break would let the value set other
+        # outputs, so it fails instead.
+        output() {
+          if [[ "$2" == *[$'\r\n']* ]]; then
+            echo "::error::the $1 output has a line break"; return 1
+          fi
+          echo "$1=$2" >> "$GITHUB_OUTPUT"
+        }
         config=$CONFIG
         if [ -z "$config" ]; then
           for f in release-plz.toml .release-plz.toml; do
@@ -145,8 +154,11 @@ runs:
           if [ -z "$changelog" ]; then changelog=CHANGELOG.md; fi
           if [ -z "$tag_prefix" ]; then tag_prefix=v; fi
         else
-          if ! "$rf" package "$MANIFEST" "$PACKAGE" > /dev/null; then
+          if ! inherits=$("$rf" package "$MANIFEST" "$PACKAGE" inherits); then
             echo "::error::the workspace of $MANIFEST has no package $PACKAGE"; exit 1
+          fi
+          if [ "$inherits" = true ]; then
+            echo "::error::$PACKAGE inherits the workspace version (version.workspace = true); release it with the workspace, without package"; exit 1
           fi
           prefix=$("$rf" pr-prefix "$config" "$GITHUB_REF_NAME" "$PACKAGE")
           "$rf" config --package "$PACKAGE" "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"
@@ -159,25 +171,21 @@ runs:
             tag_prefix=$("$rf" tag-prefix "$RUNNER_TEMP/release-plz.toml" "$PACKAGE")
           fi
         fi
-        {
-          echo "changelog=$changelog"
-          echo "tag-prefix=$tag_prefix"
-        } >> "$GITHUB_OUTPUT"
+        output changelog "$changelog"
+        output tag-prefix "$tag_prefix"
 
         release-plz release-pr --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" \
-          "${package_args[@]}" --git-token "$GIT_TOKEN" --output json > "$RUNNER_TEMP/release-pr.json"
+          "${package_args[@]}" --output json > "$RUNNER_TEMP/release-pr.json"
 
         if [ "$(jq '.prs | length' "$RUNNER_TEMP/release-pr.json")" = 0 ]; then
           # release-plz proposes nothing for a package it never published when it doesn't write the
           # changelog. Its first release PR is opened by the next step, on a branch named as
           # release-plz names them, so later runs find it.
           if [ -n "$PACKAGE" ] && [ "$before" = 0.0.0 ] && [ -n "$VERSION" ]; then
-            {
-              echo "before=$before"
-              echo "head=$prefix$(date -u +%Y-%m-%dT%H-%M-%SZ)"
-              echo "prefix=$prefix"
-              echo "open=true"
-            } >> "$GITHUB_OUTPUT"
+            output before "$before"
+            output head "$prefix$(date -u +%Y-%m-%dT%H-%M-%SZ)"
+            output prefix "$prefix"
+            output open true
             echo "::notice::release-plz opened no release PR for $PACKAGE, which was never released; release-flow opens it"
             exit 0
           fi
@@ -186,12 +194,10 @@ runs:
           fi
           echo "::error::nothing new to release on $GITHUB_REF_NAME since $before"; exit 1
         fi
-        {
-          echo "before=$before"
-          echo "head=$(jq -r '.prs[0].head_branch' "$RUNNER_TEMP/release-pr.json")"
-          echo "number=$(jq -r '.prs[0].number' "$RUNNER_TEMP/release-pr.json")"
-          echo "url=$(jq -r '.prs[0].html_url' "$RUNNER_TEMP/release-pr.json")"
-        } >> "$GITHUB_OUTPUT"
+        output before "$before"
+        output head "$(jq -r '.prs[0].head_branch' "$RUNNER_TEMP/release-pr.json")"
+        output number "$(jq -r '.prs[0].number' "$RUNNER_TEMP/release-pr.json")"
+        output url "$(jq -r '.prs[0].html_url' "$RUNNER_TEMP/release-pr.json")"
 
     # release-plz chose X.Y.Z and wrote its changelog section; this commit on the PR's own branch
     # makes it the exact version. A version that can't be set closes the PR again. With a package,
@@ -228,6 +234,14 @@ runs:
           fi
         }
         trap undo ERR
+        # output <name> <value>: add a step output. A line break would let the value set other
+        # outputs, so it fails instead.
+        output() {
+          if [[ "$2" == *[$'\r\n']* ]]; then
+            echo "::error::the $1 output has a line break"; return 1
+          fi
+          echo "$1=$2" >> "$GITHUB_OUTPUT"
+        }
         version_of() {
           if [ -n "$PACKAGE" ]; then
             "$rf" package "$MANIFEST" "$PACKAGE" version
@@ -290,16 +304,16 @@ runs:
           fi
           url=$(gh pr create --base "$GITHUB_REF_NAME" --head "$HEAD_BRANCH" --title "chore: release $PREFIX$final" --body "$body")
           number=$(gh pr view "$url" --json number --jq .number)
-          {
-            echo "number=$number"
-            echo "url=$url"
-          } >> "$GITHUB_OUTPUT"
-          # One open release PR per prefix, as release-plz keeps it.
-          if listed=$(gh pr list --state open --limit 200 --json number,headRefName); then
-            mapfile -t older < <(jq -r --arg prefix "$PR_PREFIX" --argjson new "$number" \
-              '.[] | select((.headRefName | startswith($prefix)) and .number != $new) | .number' <<< "$listed")
+          output number "$number"
+          output url "$url"
+          # One open release PR per prefix, as release-plz keeps it: close the older ones of this
+          # package into this branch, from this repository, and delete their branches. A newer
+          # one, from a run that overlapped this one, stays.
+          if listed=$(gh pr list --state open --base "$GITHUB_REF_NAME" --limit 200 --json number,headRefName,baseRefName,isCrossRepository); then
+            mapfile -t older < <(jq -r --arg prefix "$PR_PREFIX" --arg base "$GITHUB_REF_NAME" --argjson new "$number" \
+              '.[] | select((.headRefName | startswith($prefix)) and .baseRefName == $base and (.isCrossRepository | not) and .number < $new) | .number' <<< "$listed")
             for old in "${older[@]}"; do
-              gh pr close "$old" --comment "Replaced by #$number." || echo "::warning::could not close the older release PR #$old"
+              gh pr close "$old" --delete-branch --comment "Replaced by #$number." || echo "::warning::could not close the older release PR #$old"
             done
           else
             echo "::warning::could not list the open release PRs to close the older ones"
@@ -307,5 +321,5 @@ runs:
         else
           gh pr edit "$NUMBER" --title "chore: release $PREFIX$final"
         fi
-        echo "version=$final" >> "$GITHUB_OUTPUT"
+        output version "$final"
         echo "::notice::release PR #$number sets $final"
