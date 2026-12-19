@@ -157,9 +157,9 @@ In CI, on pull requests (and pushes to the default branch):
 plus the branch's name), because release-plz finds its open release PRs by branch prefix alone.
 Settings worth knowing:
 
-- `git_tag_name = "v{{ version }}"` matches the default `tag-prefix` of `v`. In a workspace, also
-  set `git_release_name = "v{{ version }}"` on the crate that owns the tag: release-plz names the
-  GitHub release `{{ package }}-v{{ version }}` by default there.
+- `git_tag_name = "v{{ version }}"` matches the `tag-prefix` of `v` that applies without a
+  `package`. In a workspace, also set `git_release_name = "v{{ version }}"` on the crate that owns
+  the tag: release-plz names the GitHub release `{{ package }}-v{{ version }}` by default there.
 - `git_release_type = "auto"` makes a pre-release a GitHub pre-release.
 - A workspace released in lockstep puts its crates in one `version_group`, with one changelog and
   one tag. Exact pins of path dependencies in `[workspace.dependencies]` (`version = "=0.1.0"`)
@@ -185,18 +185,23 @@ one-crate config in its copy: `[workspace] release = false`, and `release = true
 release names on the package.
 
 - **Tags and names.** Tags are `<package>-vX.Y.Z`. Release-PR branches are
-  `<pr prefix><branch>/<package>/<timestamp>` and the PR title is
-  `chore: release <package>-vX.Y.Z`. Leave `tag-prefix` empty: it is then the config's
-  `git_tag_name` prefix for the package, or `<package>-v`.
+  `<pr prefix>+<branch>/<package>/<timestamp>`, the branch escaped (`release/a` becomes
+  `release_2Fa`), and the PR title is `chore: release <package>-vX.Y.Z`. Leave `tag-prefix`
+  empty: it is then the config's `git_tag_name` prefix for the package, or `<package>-v`. Tag and
+  branch prefixes may only use `A-Za-z0-9._/-`.
 - **Hand-written changelogs** (`changelog_update = false`). The release PR moves `## [Unreleased]`
   into `## [X.Y.Z] - <date>` in the package's `CHANGELOG.md`; a stable release folds in the
   sections of its pre-releases.
 - **First release.** A crate at `0.0.0` needs `version`. release-flow opens that PR itself, as
-  release-plz has nothing to propose, and without the config's `pr_labels` and `pr_draft`.
+  release-plz has nothing to propose, and without the config's `pr_labels` and `pr_draft`. It
+  closes the older open first-release PRs of that crate into the same branch, and deletes their
+  branches.
   New crates must start at `0.0.0`: one added at another version is skipped with a warning.
-- **What is skipped or refused.** A member with `publish = false` is skipped. A member that
-  inherits the workspace version (`version.workspace = true`) is an error with `package`: use
-  lockstep, without `package`, for those. A `manifest` must be a relative path.
+- **What is skipped or refused.** A member with `publish = false` is skipped. `release-pr` and
+  `publish` refuse a `package` that inherits the workspace version (`version.workspace = true`):
+  release those in lockstep, without `package`. `check` checks its version like any other. A
+  `manifest` must be a relative path, members must lie inside the workspace, and a changelog
+  release-flow edits must be a regular file (not a symlink) inside the checkout.
 - **Graduation.** Crates graduating from the same push race to push to the default branch; the
   push is retried (up to 3 times) on the fresh head.
 
@@ -274,7 +279,8 @@ jobs:
 ```
 
 `check` takes `package` too, and the same job runs it for each crate in a matrix. Without `package`
-it checks the root's version or, in a virtual workspace, every publishable member's.
+it checks the root's version or, in a virtual workspace without `workspace.package.version`, every
+publishable member's.
 
 ## Actions
 
@@ -293,9 +299,9 @@ create the GitHub release when release-plz didn't). `check` takes `manifest`, `p
 `default-branch`. `default-branch` defaults to the repository's. See each `action.yml`.
 
 `dry-run: "true"` on `publish` does everything but upload to crates.io, push, and create tags and
-GitHub releases, and says what it would have done. It commits and rebases locally, runs
-`release-plz release --dry-run` and only reads GitHub releases. The outputs are what a real run
-would give.
+GitHub releases, and says what it would have done; any value but `"true"` or `"false"` fails the
+run. It commits and rebases locally, runs `release-plz release --dry-run` and only reads GitHub
+releases. The outputs are what a real run would give.
 
 The actions build a small Go helper from this repository (`main.go`), which reads
 versions, picks the next pre-release, folds changelogs and reads and edits the
