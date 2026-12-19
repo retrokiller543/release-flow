@@ -76,7 +76,9 @@ runs:
         if [[ "$BEFORE" =~ ^0*$ ]]; then
           skip "a new branch; only a push that changes versions publishes"
         fi
+
         [[ "$BEFORE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || skip "before is not a commit id; not publishing"
+
         if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
           git fetch --quiet --depth=1 origin --end-of-options "$BEFORE" || skip "the commit before this push ($BEFORE) is unknown; not publishing"
         fi

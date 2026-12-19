@@ -126,6 +126,7 @@ func relativeTo(original, target string) string {
 	if filepath.IsAbs(original) {
 		return target
 	}
+
 	wd, err := os.Getwd()
 	if err != nil {
 		return target
@@ -161,6 +162,7 @@ func workspaceMembers(path string) ([]member, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	rootManifest, err := readManifest(root)
 	if err != nil {
 		return nil, err
@@ -299,6 +301,7 @@ func findMember(path, name string) (member, error) {
 		if m.Name == name {
 			return m, nil
 		}
+
 		names = append(names, m.Name)
 	}
 

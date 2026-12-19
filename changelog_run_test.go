@@ -17,9 +17,11 @@ func runOnChangelog(t *testing.T, text, cmd string, args ...string) string {
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := run(append([]string{cmd, path}, args...)); err != nil {
 		t.Fatal(err)
 	}
+
 	out, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -59,9 +61,11 @@ func TestRunGraduateChangelogPromote(t *testing.T) {
 		if err := os.WriteFile(path, []byte(in), 0o644); err != nil {
 			t.Fatal(err)
 		}
+
 		if err := run(append(tc.args, path, "0.2.0", "2026-12-05")); err != nil {
 			t.Fatal(err)
 		}
+
 		out, _ := os.ReadFile(path)
 		if !strings.Contains(string(out), tc.entries) {
 			t.Errorf("%q: want %q in\n%s", tc.args, tc.entries, out)

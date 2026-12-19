@@ -196,6 +196,7 @@ func TestConfigPath(t *testing.T) {
 				if err := os.WriteFile(tc.extra, nil, 0o644); err != nil {
 					t.Fatal(err)
 				}
+
 				t.Cleanup(func() { _ = os.Remove(tc.extra) })
 			}
 
@@ -208,6 +209,7 @@ func TestConfigPath(t *testing.T) {
 	if err := os.Remove(".release-plz.toml"); err != nil {
 		t.Fatal(err)
 	}
+
 	if got := configPath(""); got != "" {
 		t.Fatalf("without a file: got %q; want none", got)
 	}
