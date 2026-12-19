@@ -187,15 +187,19 @@ release names on the package.
 - **Tags and names.** Tags are `<package>-vX.Y.Z`. Release-PR branches are
   `<pr prefix>+<branch>/<package>/<timestamp>`, the branch escaped (`release/a` becomes
   `release_2Fa`), and the PR title is `chore: release <package>-vX.Y.Z`. Leave `tag-prefix`
-  empty: it is then the config's `git_tag_name` prefix for the package, or `<package>-v`. Tag and
-  branch prefixes may only use `A-Za-z0-9._/-`.
-- **Hand-written changelogs** (`changelog_update = false`). The release PR moves `## [Unreleased]`
-  into `## [X.Y.Z] - <date>` in the package's `CHANGELOG.md`; a stable release folds in the
-  sections of its pre-releases.
-- **First release.** A crate at `0.0.0` needs `version`. release-flow opens that PR itself, as
-  release-plz has nothing to propose, and without the config's `pr_labels` and `pr_draft`. It
-  closes the older open first-release PRs of that crate into the same branch, and deletes their
-  branches.
+  empty: it is then the config's `git_tag_name` prefix for the package, or `<package>-v`.
+- **Changelogs.** release-plz writes each crate's `CHANGELOG.md` from its conventional commits
+  (`changelog_update`, on by default), as without `package`: the release PR gets the version's
+  section from release-plz, renamed to the exact version when release-flow sets one, and a stable
+  release folds in the sections of its pre-releases. release-flow adds nothing else to it.
+- **Hand-written changelogs, optionally.** With `changelog_update = false` for a crate, its
+  changelog is kept by hand under `## [Unreleased]`, and release-flow moves those entries into
+  `## [X.Y.Z] - <date>` on the release PR (and on a graduation). A changelog that already has the
+  version's section, as a generated one does, is left alone.
+- **First release.** A crate at `0.0.0` needs `version`. With a generated changelog, release-plz
+  opens that PR as for any release. With a hand-written one, release-plz has nothing to propose,
+  so release-flow opens it, without the config's `pr_labels` and `pr_draft`, and closes the older
+  open first-release PRs of that crate into the same branch, deleting their branches.
   New crates must start at `0.0.0`: one added at another version is skipped with a warning.
 - **What is skipped or refused.** A member with `publish = false` is skipped. `release-pr` and
   `publish` refuse a `package` that inherits the workspace version (`version.workspace = true`):
@@ -294,9 +298,11 @@ publishable member's.
 `release-plz-version` (`0.4.3`) and `semver-checks` (`true`), and a `changelog` and `tag-prefix`
 that default to empty. Without a `package` they resolve to `CHANGELOG.md` and `v`. With one,
 `changelog` is `<member dir>/CHANGELOG.md` and `tag-prefix` is the config's `git_tag_name` prefix
-for it, else `<package>-v`. An explicit value wins. `publish` also takes `github-release` (`true`:
-create the GitHub release when release-plz didn't). `check` takes `manifest`, `package` (empty) and
-`default-branch`. `default-branch` defaults to the repository's. See each `action.yml`.
+for it, else `<package>-v`. An explicit value wins. A tag prefix, given or from the config, and the
+config's `pr_branch_prefix` may only use `A-Za-z0-9._/-` and must start a valid git ref name; the
+actions fail otherwise. `publish` also takes `github-release` (`true`: create the GitHub release
+when release-plz didn't). `check` takes `manifest`, `package` (empty) and `default-branch`.
+`default-branch` defaults to the repository's. See each `action.yml`.
 
 `dry-run: "true"` on `publish` does everything but upload to crates.io, push, and create tags and
 GitHub releases, and says what it would have done; any value but `"true"` or `"false"` fails the
