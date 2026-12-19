@@ -12,6 +12,12 @@
 //	graduate-changelog <CHANGELOG.md> <version> <date>
 //	                                          make sure the stable version has a section
 //	                                          (dated date), then fold its pre-releases into it
+//	release-changelog <CHANGELOG.md> <version> <date>
+//	                                          for hand-written changelogs: move the
+//	                                          `## [Unreleased]` entries into a new
+//	                                          `## [<version>] - <date>` section; the "no
+//	                                          changes" text when Unreleased is empty; nothing
+//	                                          when the version has a section
 //	notes <CHANGELOG.md> <version>            print the version's changelog section
 //	config [--package <name>] <in> <out> [key=value...]
 //	                                          write a release-plz config with [workspace]
@@ -32,8 +38,12 @@
 //	                                          publish; an unknown name lists the valid ones
 //	version-at <commit> <Cargo.toml>          print the package version of the manifest at
 //	                                          commit, or 0.0.0 when it does not exist there
-//	pr-prefix [release-plz.toml]              print the config's pr_branch_prefix, or
-//	                                          release-plz's default release-plz-
+//	pr-prefix [release-plz.toml [branch package]]
+//	                                          print the config's pr_branch_prefix, or
+//	                                          release-plz's default release-plz-. With a
+//	                                          branch and a package, print
+//	                                          <prefix><branch, sanitised>/<package>/, which no
+//	                                          other package's or branch's prefix starts with
 package main
 
 import (
@@ -50,7 +60,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|notes|config|tag-prefix|members|package|version-at|pr-prefix ...")
+		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|release-changelog|notes|config|tag-prefix|members|package|version-at|pr-prefix ...")
 	}
 
 	switch cmd, rest := args[0], args[1:]; {
@@ -86,6 +96,8 @@ func run(args []string) error {
 		return editFile(rest[0], func(text string) (string, error) { return foldChangelog(text, rest[1]) })
 	case cmd == "graduate-changelog" && len(rest) == 3:
 		return editFile(rest[0], func(text string) (string, error) { return graduateChangelog(text, rest[1], rest[2]) })
+	case cmd == "release-changelog" && len(rest) == 3:
+		return editFile(rest[0], func(text string) (string, error) { return promoteUnreleased(text, rest[1], rest[2]) })
 	case cmd == "notes" && len(rest) == 2:
 		text, err := os.ReadFile(rest[0])
 		if err != nil {
@@ -144,14 +156,19 @@ func run(args []string) error {
 		}
 		fmt.Println(v)
 		return nil
-	case cmd == "pr-prefix" && len(rest) <= 1:
+	case cmd == "pr-prefix" && (len(rest) <= 1 || len(rest) == 3):
 		path := ""
-		if len(rest) == 1 {
+		if len(rest) >= 1 {
 			path = rest[0]
 		}
 		prefix, err := configPRBranchPrefix(path)
 		if err != nil {
 			return err
+		}
+		if len(rest) == 3 {
+			if prefix, err = packagePRPrefix(prefix, rest[1], rest[2]); err != nil {
+				return err
+			}
 		}
 		fmt.Println(prefix)
 		return nil

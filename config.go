@@ -378,3 +378,25 @@ func splitLines(text string) []string {
 
 	return lines
 }
+
+// packagePRPrefix is the branch prefix of one package's release PRs on a base branch:
+// `<prefix><branch>/<package>/`. Branch characters outside A-Za-z0-9._- become `-`, as the
+// actions' own sanitising does; a package name has none of them, so `a`'s prefix is never one of
+// `a-b`'s, and no branch prefix of another base contains a `/`.
+func packagePRPrefix(prefix, branch, pkg string) (string, error) {
+	if !packageName.MatchString(pkg) {
+		return "", fmt.Errorf("%q is not a package name", pkg)
+	}
+	if branch == "" {
+		return "", fmt.Errorf("the branch is empty")
+	}
+
+	sanitised := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+		return '-'
+	}, branch)
+
+	return prefix + sanitised + "/" + pkg + "/", nil
+}

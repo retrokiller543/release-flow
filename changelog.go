@@ -132,26 +132,17 @@ func foldChangelog(text, version string) (string, error) {
 // graduateChangelog prepares the changelog of a pre-release that is merged into the default branch
 // as its stable version. release-plz has written a `## [<version>]` section from the commits since
 // the last pre-release, unless there were none; then one is inserted under `## [Unreleased]`,
-// dated date. The version's pre-release sections are then folded into it.
+// dated date and holding the `## [Unreleased]` entries (see promoteUnreleased). The version's
+// pre-release sections are then folded into it.
 func graduateChangelog(text, version, date string) (string, error) {
-	head, sections := splitSections(strings.Split(text, "\n"))
+	_, sections := splitSections(strings.Split(text, "\n"))
 	stable := regexp.MustCompile(`^## \[` + regexp.QuoteMeta(version) + `\]`)
 
 	if !slices.ContainsFunc(sections, func(s section) bool { return stable.MatchString(s.header) }) {
-		at := 0
-		if len(sections) > 0 && strings.HasPrefix(sections[0].header, "## [Unreleased]") {
-			at = 1
+		var err error
+		if text, err = promoteUnreleased(text, version, date); err != nil {
+			return "", err
 		}
-
-		added := section{header: "## [" + version + "] - " + date, body: []string{"", noChanges, ""}}
-		sections = slices.Insert(sections, at, added)
-
-		out := head
-		for _, s := range sections {
-			out = append(append(out, s.header), s.body...)
-		}
-
-		text = strings.Join(out, "\n")
 	}
 
 	return foldChangelog(text, version)
@@ -169,4 +160,62 @@ func sectionNotes(text, version string) (string, error) {
 	}
 
 	return strings.TrimSpace(strings.Join(sections[i].body, "\n")) + "\n", nil
+}
+
+// A link reference definition such as `[Unreleased]: https://...`, which stays where it is.
+var linkDefinition = regexp.MustCompile(`^\[[^\]]+\]:\s`)
+
+// promoteUnreleased gives the version a `## [<version>] - <date>` section made of what the
+// `## [Unreleased]` section holds, for changelogs written by hand: the Unreleased body moves into
+// the new section, which sits just below an Unreleased section that stays, empty. An Unreleased
+// section without entries, or none, gives the section the "no changes" text. A changelog that
+// already has the version's section is returned as it is.
+func promoteUnreleased(text, version, date string) (string, error) {
+	head, sections := splitSections(strings.Split(text, "\n"))
+	stable := regexp.MustCompile(`^## \[` + regexp.QuoteMeta(version) + `\]`)
+	if slices.ContainsFunc(sections, func(s section) bool { return stable.MatchString(s.header) }) {
+		return text, nil
+	}
+
+	at := 0
+	if len(sections) > 0 && strings.HasPrefix(sections[0].header, "## [Unreleased]") {
+		at = 1
+	}
+
+	body := []string{"", noChanges, ""}
+	if at == 1 {
+		var moved, kept []string
+		for _, line := range sections[0].body {
+			if linkDefinition.MatchString(line) {
+				kept = append(kept, line)
+			} else {
+				moved = append(moved, line)
+			}
+		}
+
+		if content := trimBlankLines(moved); len(content) > 0 {
+			body = append(append([]string{""}, content...), "")
+			sections[0].body = append([]string{""}, kept...)
+		}
+	}
+
+	sections = slices.Insert(sections, at, section{header: "## [" + version + "] - " + date, body: body})
+
+	out := head
+	for _, s := range sections {
+		out = append(append(out, s.header), s.body...)
+	}
+
+	return strings.Join(out, "\n"), nil
+}
+
+func trimBlankLines(lines []string) []string {
+	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	return lines
 }

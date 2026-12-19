@@ -181,3 +181,78 @@ func TestRunFoldsTheFileInPlace(t *testing.T) {
 		t.Errorf("not folded:\n%s", out)
 	}
 }
+
+func TestPromoteUnreleased(t *testing.T) {
+	const date = "2026-12-19"
+	entries := "### Added\n\n- a thing\n\n### Fixed\n\n- a fix\n"
+	for _, tc := range []struct{ name, in, want string }{
+		{
+			name: "entries move into the version",
+			in:   "# Changelog\n\n## [Unreleased]\n\n" + entries + "\n## [0.0.1] - 2026-01-01\n\n- old\n",
+			want: "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - " + date + "\n\n" + entries + "\n## [0.0.1] - 2026-01-01\n\n- old\n",
+		},
+		{
+			name: "entries of the last section",
+			in:   "# Changelog\n\n## [Unreleased]\n\n" + entries,
+			want: "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - " + date + "\n\n" + entries,
+		},
+		{
+			name: "an empty Unreleased gives the no-changes text",
+			in:   "# Changelog\n\n## [Unreleased]\n\n## [0.0.1] - 2026-01-01\n\n- old\n",
+			want: "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - " + date + "\n\n" + noChanges + "\n\n## [0.0.1] - 2026-01-01\n\n- old\n",
+		},
+		{
+			name: "no Unreleased section",
+			in:   "# Changelog\n\n## [0.0.1] - 2026-01-01\n\n- old\n",
+			want: "# Changelog\n\n## [0.1.0] - " + date + "\n\n" + noChanges + "\n\n## [0.0.1] - 2026-01-01\n\n- old\n",
+		},
+		{
+			name: "an existing section is left alone",
+			in:   "# Changelog\n\n## [Unreleased]\n\n- later\n\n## [0.1.0] - 2026-12-01\n\n- there\n",
+			want: "# Changelog\n\n## [Unreleased]\n\n- later\n\n## [0.1.0] - 2026-12-01\n\n- there\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := promoteUnreleased(tc.in, "0.1.0", date)
+			if err != nil || got != tc.want {
+				t.Errorf("got (%v):\n%s\nwant:\n%s", err, got, tc.want)
+			}
+			if again, _ := promoteUnreleased(got, "0.1.0", date); again != got {
+				t.Errorf("a second run changed the changelog:\n%s", again)
+			}
+		})
+	}
+}
+
+func TestGraduateUsesUnreleasedEntries(t *testing.T) {
+	in := "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- late entry\n\n" + rc1 + old
+	got, err := graduateChangelog(in, "0.2.0", "2026-12-05")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-05\n\n" +
+		"Includes the changes of 0.2.0-rc.1.\n\n" +
+		"### Added\n\n- late entry\n- *(diff)* new feature ([#20](https://example.com/20))\n  continued on a second line\n\n" +
+		"### Fixed\n\n- *(cli)* shared fix\n\n" + rc1 + old
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Contains(got, noChanges) {
+		t.Error("the no-changes text is used although Unreleased had entries")
+	}
+}
+
+func TestRunReleaseChangelog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "CHANGELOG.md")
+	if err := os.WriteFile(path, []byte("# Changelog\n\n## [Unreleased]\n\n- x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"release-changelog", path, "0.1.0", "2026-12-19"}); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := os.ReadFile(path)
+	if string(out) != "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n- x\n" {
+		t.Errorf("got %q", out)
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,5 +283,73 @@ func TestConfigPackageFlag(t *testing.T) {
 	}
 	if err := run([]string{"config", "--package", "a", out}); err == nil {
 		t.Error("expected an error for --package without in and out")
+	}
+}
+
+func TestPackagePRPrefix(t *testing.T) {
+	got, err := packagePRPrefix("release-plz-", "release/stable api", "upwell-live")
+	if err != nil || got != "release-plz-release-stable-api/upwell-live/" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+
+	// No crate's or branch's prefix starts another's.
+	var prefixes []string
+	for _, branch := range []string{"master", "master-x", "release/a", "release-a"} {
+		for _, pkg := range []string{"a", "a-b", "b"} {
+			p, err := packagePRPrefix("release-plz-", branch, pkg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefixes = append(prefixes, p)
+		}
+	}
+	for i, p := range prefixes {
+		for j, q := range prefixes {
+			if i != j && strings.HasPrefix(p, q) && p != q {
+				t.Errorf("%q starts with %q", p, q)
+			}
+		}
+	}
+
+	for _, bad := range [][2]string{{"master", ""}, {"master", "a/b"}, {"", "a"}} {
+		if got, err := packagePRPrefix("p-", bad[0], bad[1]); err == nil {
+			t.Errorf("%q: got %q; want an error", bad, got)
+		}
+	}
+}
+
+func TestPRPrefixCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "release-plz.toml")
+	if err := os.WriteFile(path, []byte("[workspace]\npr_branch_prefix = \"rel-\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	capture := func(args ...string) (string, error) {
+		t.Helper()
+		stdout := os.Stdout
+		r, w, _ := os.Pipe()
+		os.Stdout = w
+		err := run(args)
+		w.Close()
+		os.Stdout = stdout
+		out, _ := io.ReadAll(r)
+		return string(out), err
+	}
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"pr-prefix"}, "release-plz-\n"},
+		{[]string{"pr-prefix", path}, "rel-\n"},
+		{[]string{"pr-prefix", "", "master", "a"}, "release-plz-master/a/\n"},
+		{[]string{"pr-prefix", path, "feat/x", "a-b"}, "rel-feat-x/a-b/\n"},
+	} {
+		if got, err := capture(tc.args...); err != nil || got != tc.want {
+			t.Errorf("%q: got %q, %v; want %q", tc.args, got, err, tc.want)
+		}
+	}
+	if err := run([]string{"pr-prefix", path, "master"}); err == nil {
+		t.Error("a branch without a package succeeded")
 	}
 }
