@@ -51,6 +51,8 @@
 //	                                          <prefix>+<branch, escaped>/<package>/, which no
 //	                                          other package's or branch's prefix, nor a
 //	                                          whole-project one, starts with
+//	check-prefix <prefix>                     fail unless the prefix, a tag-prefix input, uses
+//	                                          only A-Za-z0-9._/- and starts a valid ref name
 package main
 
 import (
@@ -69,7 +71,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|release-changelog|notes|config|tag-prefix|members|package|virtual|version-at|pr-prefix ...")
+		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|release-changelog|notes|config|tag-prefix|members|package|virtual|version-at|pr-prefix|check-prefix ...")
 	}
 
 	switch cmd, rest := args[0], args[1:]; {
@@ -190,6 +192,8 @@ func run(args []string) error {
 		}
 		fmt.Println(prefix)
 		return nil
+	case cmd == "check-prefix" && len(rest) == 1:
+		return checkRefPart("tag-prefix", rest[0])
 	default:
 		return fmt.Errorf("unknown command or wrong arguments: %q", args)
 	}

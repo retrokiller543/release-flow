@@ -400,6 +400,22 @@ func TestCheckReleasesOnly(t *testing.T) {
 	}
 }
 
+func TestCheckPrefixCommand(t *testing.T) {
+	for _, ok := range []string{"v", "a-v", "rel/x-", ""} {
+		if err := run([]string{"check-prefix", ok}); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"a b", "v@", "a\nb", "-v", "a..b"} {
+		if err := run([]string{"check-prefix", bad}); err == nil {
+			t.Errorf("%q: want an error", bad)
+		}
+	}
+	if err := run([]string{"check-prefix"}); err == nil {
+		t.Error("check-prefix without a prefix succeeded")
+	}
+}
+
 func TestPRPrefixCommand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "release-plz.toml")
 	if err := os.WriteFile(path, []byte("[workspace]\npr_branch_prefix = \"rel-\"\n"), 0o644); err != nil {
