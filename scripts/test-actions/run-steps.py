@@ -7,7 +7,7 @@ before, sha, base_ref, event, token (the github-token), crates-token. Steps that
 action and the helper's build step are skipped (the caller puts the built helper at
 $RUNNER_TEMP/release-flow). A step whose `if` is false is skipped, and the first failing step ends
 the run, as in GitHub. Writes rc, outputs (the action's outputs), log (the stubs' argv) and
-stdout into <outdir>.
+stdout into <outdir>; the stubs log which tokens their environment held into log.env.
 """
 import os
 import re
@@ -37,6 +37,7 @@ os.makedirs(out, exist_ok=True)
 temp = os.environ["RUNNER_TEMP"]
 log = os.path.join(out, "log")
 open(log, "w").close()
+open(log + ".env", "w").close()
 open(os.path.join(out, "stdout"), "w").close()
 
 
@@ -82,7 +83,8 @@ inputs["cargo-registry-token"] = kv.get("crates-token", "")
 def run(index, step):
     outfile = os.path.join(out, f"step{index}.out")
     open(outfile, "w").close()
-    env = dict(os.environ)
+    # The tokens reach a step only through its env, as on a runner.
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_TOKEN", "GH_TOKEN", "CARGO_REGISTRY_TOKEN")}
     env.update({k: expr(v) for k, v in step.get("env", {}).items()})
     env.update(
         {
@@ -90,6 +92,7 @@ def run(index, step):
             "LOG": log,
             "PATH": f"{here}/bin:" + os.environ["PATH"],
             "GITHUB_EVENT_NAME": kv.get("event", "push"),
+            "GITHUB_ACTION_PATH": os.path.dirname(os.path.abspath(action)),
             "GITHUB_REF": "refs/heads/" + kv["ref"],
             "GITHUB_REF_NAME": kv["ref"],
             "GITHUB_SHA": kv.get("sha", ""),

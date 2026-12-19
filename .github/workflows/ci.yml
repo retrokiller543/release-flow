@@ -47,6 +47,6 @@ jobs:
         with:
           go-version-file: go.mod
       - name: shellcheck the test scripts
-        run: shellcheck -S warning scripts/*.sh scripts/test-actions/*.sh scripts/test-actions/bin/*
+        run: shellcheck -S warning publish/*.sh scripts/*.sh scripts/test-actions/*.sh scripts/test-actions/bin/*
       - name: Run the actions against stubbed tools
         run: scripts/test-actions.sh

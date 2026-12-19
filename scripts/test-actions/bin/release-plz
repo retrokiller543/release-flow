@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# A release-plz that logs its argv and does what the actions rely on, in files and on the remote:
-#   set-version [pkg@]X: sets the version of the package (or the root manifest, and then renames
-#     its changelog section).
-#   update: sets the version to $STUB_UPDATE_TO when given.
-#   release-pr: with $STUB_PR_VERSION, writes the changelog section (no package) and pushes the PR branch <pr_branch_prefix>stub with that
-#     version and prints it as JSON; otherwise it proposes nothing.
+# A release-plz that logs its argv (and the tokens its environment holds, into $LOG.env) and does
+# what the actions rely on, in files and on the remote:
+#   set-version [pkg@]X: sets the version of the package (or the root manifest), and renames the
+#     changelog section of the version it replaces.
+#   update: sets the version to $STUB_UPDATE_TO when given, and with $STUB_CHANGELOG writes the
+#     package's changelog section for it.
+#   release-pr: with $STUB_PR_VERSION, writes the changelog section (without a package, or with
+#     $STUB_CHANGELOG the package's, as release-plz writes a generated changelog) and pushes the PR
+#     branch <pr_branch_prefix>stub with that version and prints it as JSON; otherwise it proposes
+#     nothing.
 #   release: unless --dry-run, tags the released crate with its config's git_tag_name and pushes
 #     the tag.
 set -euo pipefail
 echo "release-plz $*" >> "$LOG"
+for token in GIT_TOKEN GH_TOKEN CARGO_REGISTRY_TOKEN; do
+  if [ -n "${!token:-}" ]; then echo "$token: release-plz $*" >> "$LOG.env"; fi
+done
 cmd=$1; shift
 manifest=Cargo.toml config="" package=""
 args=("$@")
@@ -24,12 +31,18 @@ for a in "${args[@]}"; do [ "$a" = --dry-run ] && dry=true; done
 
 target() { if [ -n "$1" ]; then "$RF_REAL" package "$manifest" "$1" manifest; else echo "$manifest"; fi; }
 setver() { sed -i "0,/^version = .*/s//version = \"$2\"/" "$1"; }
+# section <changelog> <version>: release-plz's section for the version, under Unreleased.
+section() { sed -i "0,/^## \\[Unreleased\\]\$/s//## [Unreleased]\\n\\n## [$2] - 2026-12-19\\n\\n### Fixed\\n\\n- a change/" "$1"; }
 
 case $cmd in
   set-version)
     spec=${args[0]}
     if [[ $spec == *@* ]]; then
-      setver "$(target "${spec%@*}")" "${spec#*@}"
+      rel=$(target "${spec%@*}")
+      old=$("$RF_REAL" version "$rel")
+      setver "$rel" "${spec#*@}"
+      log=$(dirname "$rel")/CHANGELOG.md
+      if [ -f "$log" ]; then sed -i "s/^## \\[$old\\]/## [${spec#*@}]/" "$log"; fi
     else
       # Like release-plz, rename the changelog section of the version it replaces.
       old=$("$RF_REAL" version "$manifest")
@@ -37,7 +50,11 @@ case $cmd in
       if [ -f CHANGELOG.md ]; then sed -i "s/^## \\[$old\\]/## [$spec]/" CHANGELOG.md; fi
     fi ;;
   update)
-    if [ -n "${STUB_UPDATE_TO:-}" ]; then setver "$(target "$package")" "$STUB_UPDATE_TO"; fi ;;
+    if [ -n "${STUB_UPDATE_TO:-}" ]; then
+      rel=$(target "$package")
+      setver "$rel" "$STUB_UPDATE_TO"
+      if [ -n "${STUB_CHANGELOG:-}" ]; then section "$(dirname "$rel")/CHANGELOG.md" "$STUB_UPDATE_TO"; fi
+    fi ;;
   release-pr)
     if [ -z "${STUB_PR_VERSION:-}" ]; then echo '{"prs":[]}'; exit 0; fi
     prefix=$(sed -n 's/^pr_branch_prefix = "\(.*\)"$/\1/p' "$config")
@@ -50,6 +67,9 @@ case $cmd in
     # Without a package release-plz writes the version's changelog section.
     if [ -z "$package" ] && [ -f "$clone/CHANGELOG.md" ]; then
       sed -i "0,/^## \\[/s//## [$STUB_PR_VERSION] - 2026-12-19\\n\\n- a change\\n\\n## [/" "$clone/CHANGELOG.md"
+    fi
+    if [ -n "$package" ] && [ -n "${STUB_CHANGELOG:-}" ]; then
+      section "$clone/$(dirname "$rel")/CHANGELOG.md" "$STUB_PR_VERSION"
     fi
     "$REAL_GIT" -C "$clone" commit -qam "chore: release"
     "$REAL_GIT" -C "$clone" push -q origin "$head"

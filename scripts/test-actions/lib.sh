@@ -39,7 +39,7 @@ scenario() {
   export RUNNER_TEMP=$T/runner GH_STATE=$T/gh
   export GIT_CONFIG_GLOBAL=$T/gitconfig GIT_CONFIG_NOSYSTEM=1
   export GIT_AUTHOR_DATE="2026-12-19T12:00:00Z" GIT_COMMITTER_DATE="2026-12-19T12:00:00Z"
-  unset RACE_FILE RACE_SCRIPT STUB_PR_VERSION STUB_UPDATE_TO NEW_PR
+  unset RACE_FILE RACE_SCRIPT STUB_PR_VERSION STUB_UPDATE_TO STUB_CHANGELOG NEW_PR
   git config --global user.name test
   git config --global user.email test@example.com
   git config --global init.defaultBranch master
@@ -49,7 +49,10 @@ scenario() {
   git init -q "$T/seed"
   echo '[]' > "$GH_STATE/prs.json"
   : > "$GH_STATE/releases"
-  cp "$RF_BIN" "$RUNNER_TEMP/release-flow"
+  # The helper, logging the tokens its environment holds as the stubs do.
+  printf '#!/usr/bin/env bash\nfor token in GIT_TOKEN GH_TOKEN CARGO_REGISTRY_TOKEN; do\n  if [ -n "${!token:-}" ]; then echo "$token: release-flow $*" >> "$LOG.env"; fi\ndone\nexec %q "$@"\n' \
+    "$RF_BIN" > "$RUNNER_TEMP/release-flow"
+  chmod +x "$RUNNER_TEMP/release-flow"
   work=$T/work
   echo "- $scenario_name"
 }
@@ -77,6 +80,14 @@ workspace() {
 changelog() {
   mkdir -p "$(dirname "$T/seed/$1")"
   printf '# Changelog\n\n## [Unreleased]\n\n### Added\n\n- %s\n' "$2" > "$T/seed/$1"
+}
+
+# generated <file> [<version>]: a changelog as release-plz writes it, with an empty Unreleased and
+# the version's section with one entry.
+generated() {
+  mkdir -p "$(dirname "$T/seed/$1")"
+  printf '# Changelog\n\n## [Unreleased]\n' > "$T/seed/$1"
+  if [ -n "${2:-}" ]; then printf '\n## [%s] - 2026-12-01\n\n### Added\n\n- first\n' "$2" >> "$T/seed/$1"; fi
 }
 
 # setver <file> <version>: set the first version in a seed file.
@@ -112,7 +123,8 @@ RACE
 
 # act <action> <ref> [key=value...]: run the action's steps in $work on <ref>. $res holds the
 # results; rc, outputs, log and stdout are read with the helpers below. The tokens never reach a
-# stub's argv or the output, which is checked on every run.
+# stub's argv or the output, and each reaches only the tools that need it, which is checked on
+# every run.
 act() {
   local action=$1 ref=$2
   shift 2
@@ -122,6 +134,20 @@ act() {
     ref="$ref" token="$GH_TOKEN_VALUE" crates-token="$CRATES_TOKEN_VALUE" "$@"
   lacks "github token in argv or output" "$GH_TOKEN_VALUE" "$(cat "$res/log" "$res/stdout")"
   lacks "crates token in argv or output" "$CRATES_TOKEN_VALUE" "$(cat "$res/log" "$res/stdout")"
+  tokens_only_where_needed
+}
+
+# tokens_only_where_needed: the github-token reaches only release-plz where it pushes or calls
+# GitHub (release-pr, release), gh, and git fetching from, pushing to or listing the repository
+# (github_git); the crates.io token only `release-plz release`. The helper gets none.
+tokens_only_where_needed() {
+  local env_log
+  env_log=$(cat "$res/log.env")
+  lacks "GIT_TOKEN elsewhere" '^GIT_TOKEN: ' \
+    "$(grep -Ev '^GIT_TOKEN: (release-plz release(-pr)? |git (fetch|push|ls-remote) .*https://example\.com/o/r\.git)' <<< "$env_log")"
+  lacks "GH_TOKEN elsewhere" '^GH_TOKEN: ' "$(grep -Ev '^GH_TOKEN: gh ' <<< "$env_log")"
+  lacks "CARGO_REGISTRY_TOKEN elsewhere" '^CARGO_REGISTRY_TOKEN: ' \
+    "$(grep -Ev '^CARGO_REGISTRY_TOKEN: release-plz release ' <<< "$env_log")"
 }
 
 rc_is() { eq "exit status" "$1" "$(cat "$res/rc")"; }
@@ -130,6 +156,8 @@ log_has() { matches "log" "$1" "$(cat "$res/log")"; }
 log_lacks() { lacks "log" "$1" "$(cat "$res/log")"; }
 said() { matches "the run's output" "$1" "$(cat "$res/stdout")"; }
 no_say() { lacks "the run's output" "$1" "$(cat "$res/stdout")"; }
+# env_has <regex>: a stub ran with a token, logged as `<TOKEN>: <argv>`.
+env_has() { matches "tokens" "$1" "$(cat "$res/log.env")"; }
 
 # ws_two: a workspace of a 0.1.0 and b 0.2.0 (changelogs by hand), and c at 0.0.0, never released.
 ws_two() {

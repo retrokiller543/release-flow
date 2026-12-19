@@ -123,4 +123,44 @@ tests_publish_package() {
   changelog=$(remote show master:crates/a/CHANGELOG.md)
   eq "Unreleased is emptied" "" "$(sed -n '/^## \[Unreleased\]/,/^## \[1\.0\.0\]/p' <<< "$changelog" | grep -- '- late fix' || true)"
   eq "the stable section has the entry" "- late fix" "$(sed -n '/^## \[1\.0\.0\] /,/^## \[1\.0\.0-pre/p' <<< "$changelog" | grep -- '- late fix')"
+
+  tests_publish_package_generated
+}
+
+# A package whose changelog release-plz writes (changelog_update, its default) graduates as a
+# changelog without a package does: release-plz's section, or a new one, gets the pre-releases.
+tests_publish_package_generated() {
+  local want
+  scenario "publish package: a graduation keeps the section release-plz writes and folds into it"
+  workspace "crates/*"
+  crate crates/a a 0.1.0
+  generated crates/a/CHANGELOG.md 0.1.0
+  base_commit
+  setver crates/a/Cargo.toml 1.0.0-pre.1
+  generated crates/a/CHANGELOG.md 1.0.0-pre.1
+  push_change "merge release/a"
+  export STUB_UPDATE_TO=1.0.0 STUB_CHANGELOG=1
+  pub_run master package=a
+  rc_is 0
+  out_is version 1.0.0
+  log_lacks 'release-plz set-version'
+  want=$(printf '# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-12-19\n\nIncludes the changes of 1.0.0-pre.1.\n\n### Fixed\n\n- a change\n\n### Added\n\n- first\n\n## [1.0.0-pre.1] - 2026-12-01\n\n### Added\n\n- first')
+  eq "the changelog on master" "$want" "$(remote show master:crates/a/CHANGELOG.md)"
+  eq "tag a-v1.0.0 on the graduation commit" "$(remote rev-parse master)" "$(tag_commit a-v1.0.0)"
+
+  scenario "publish package: a graduation without new commits adds the stable section"
+  workspace "crates/*"
+  crate crates/a a 0.1.0
+  generated crates/a/CHANGELOG.md 0.1.0
+  base_commit
+  setver crates/a/Cargo.toml 1.0.0-pre.1
+  generated crates/a/CHANGELOG.md 1.0.0-pre.1
+  push_change "merge release/a"
+  export STUB_CHANGELOG=1
+  pub_run master package=a
+  rc_is 0
+  out_is version 1.0.0
+  log_has 'release-plz set-version a@1\.0\.0 '
+  want=$(printf '# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - %s\n\nIncludes the changes of 1.0.0-pre.1.\n\n### Added\n\n- first\n\n## [1.0.0-pre.1] - 2026-12-01\n\n### Added\n\n- first' "$(date -u +%F)")
+  eq "the changelog on master" "$want" "$(remote show master:crates/a/CHANGELOG.md)"
 }

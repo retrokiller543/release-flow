@@ -115,7 +115,8 @@ runs:
     # another's, and publish recognises all of them by the config's prefix. A package's release PRs
     # get <config prefix>+<branch, escaped>/<package>/, which neither another package's prefix nor
     # a whole-project one starts with (see packagePRPrefix in config.go), and a config that
-    # releases that package alone. release-plz reads the token from GIT_TOKEN.
+    # releases that package alone. release-plz reads the token from GIT_TOKEN, which only it gets:
+    # it pushes the PR branch and opens the PR.
     - name: Open the release PR
       id: pr
       shell: bash
@@ -129,6 +130,8 @@ runs:
         TAG_PREFIX: ${{ inputs.tag-prefix }}
       run: |
         set -euo pipefail
+        github_token=$GIT_TOKEN
+        unset GIT_TOKEN
         rf=$RUNNER_TEMP/release-flow
         # output <name> <value>: add a step output. A line break would let the value set other
         # outputs, so it fails instead.
@@ -146,6 +149,9 @@ runs:
         fi
         changelog=$CHANGELOG
         tag_prefix=$TAG_PREFIX
+        if [ -n "$tag_prefix" ] && ! err=$("$rf" check-prefix "$tag_prefix" 2>&1); then
+          echo "::error::$err"; exit 1
+        fi
         if [ -z "$PACKAGE" ]; then
           prefix="$("$rf" pr-prefix "$config")${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}-"
           "$rf" config "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"
@@ -174,7 +180,7 @@ runs:
         output changelog "$changelog"
         output tag-prefix "$tag_prefix"
 
-        release-plz release-pr --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" \
+        GIT_TOKEN=$github_token release-plz release-pr --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" \
           "${package_args[@]}" --output json > "$RUNNER_TEMP/release-pr.json"
 
         if [ "$(jq '.prs | length' "$RUNNER_TEMP/release-pr.json")" = 0 ]; then
@@ -202,7 +208,7 @@ runs:
     # release-plz chose X.Y.Z and wrote its changelog section; this commit on the PR's own branch
     # makes it the exact version. A version that can't be set closes the PR again. With a package,
     # a changelog written by hand gets its Unreleased entries as the version's section, and a first
-    # release release-plz left alone gets its branch and PR here.
+    # release release-plz left alone gets its branch and PR here. Only gh gets the token.
     - name: Set the exact version on the release PR
       id: set
       shell: bash
@@ -222,6 +228,9 @@ runs:
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -euo pipefail
+        github_token=$GH_TOKEN
+        unset GH_TOKEN
+        gh() { GH_TOKEN=$github_token command gh "$@"; }
         rf=$RUNNER_TEMP/release-flow
         number=$NUMBER
         pushed=false

@@ -32,6 +32,8 @@ tests_release_pr() {
   log_lacks 'release-plz release-pr .*--package'
   log_has 'gh pr edit 7 --title chore: release v0.2.0'
   eq "PR branch" "release-plz-master-stub" "$(pr_branch)"
+  env_has '^GIT_TOKEN: release-plz release-pr '
+  env_has '^GH_TOKEN: gh pr edit '
 
   scenario "release-pr: an explicit version is set without a package"
   crate . solo 0.1.0
@@ -62,6 +64,21 @@ tests_release_pr() {
   rc_is 1
   said 'master only releases stable versions'
   log_lacks 'release-plz'
+
+  scenario "release-pr: a tag-prefix outside A-Za-z0-9._/- is refused"
+  crate . solo 0.1.0
+  export STUB_PR_VERSION=0.2.0
+  pr_run master tag-prefix='v@'
+  rc_is 1
+  said '::error::release-flow: tag-prefix "v@" may only use A-Za-z0-9\._/-'
+  log_lacks 'release-plz'
+
+  scenario "release-pr: an explicit tag-prefix names the release"
+  crate . solo 0.1.0
+  export STUB_PR_VERSION=0.2.0
+  pr_run master tag-prefix=rel/v
+  rc_is 0
+  log_has 'gh pr edit 7 --title chore: release rel/v0\.2\.0'
 
   scenario "release-pr: nothing to release fails"
   crate . solo 0.1.0
@@ -116,7 +133,58 @@ tests_release_pr_package() {
   said 'm inherits the workspace version'
   log_lacks 'release-plz'
 
+  tests_release_pr_generated
   tests_release_pr_first
+}
+
+# A package whose changelog release-plz writes (changelog_update, its default): release-flow leaves
+# the changelog as release-plz left it.
+tests_release_pr_generated() {
+  local branch='release-plz-+master/a/stub' want
+  scenario "release-pr: a package's changelog that release-plz writes is left as written"
+  workspace "crates/*"
+  crate crates/a a 0.1.0
+  generated crates/a/CHANGELOG.md 0.1.0
+  export STUB_PR_VERSION=0.2.0 STUB_CHANGELOG=1
+  pr_run master package=a
+  rc_is 0
+  out_is version 0.2.0
+  log_lacks 'release-plz set-version'
+  log_has 'gh pr edit 7 --title chore: release a-v0\.2\.0'
+  eq "no commit of release-flow's" "chore: release" "$(remote log -1 --format=%s "$branch")"
+  want=$(printf '# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-19\n\n### Fixed\n\n- a change\n\n## [0.1.0] - 2026-12-01\n\n### Added\n\n- first')
+  eq "the changelog release-plz wrote" "$want" "$(remote_show "$branch" crates/a/CHANGELOG.md)"
+
+  scenario "release-pr: a package's pre-release keeps release-plz's changelog section, renamed"
+  workspace "crates/*"
+  crate crates/a a 0.1.0
+  generated crates/a/CHANGELOG.md 0.1.0
+  export STUB_PR_VERSION=0.2.0 STUB_CHANGELOG=1
+  pr_run dev package=a pre=rc
+  rc_is 0
+  out_is version 0.2.0-rc.1
+  log_has 'release-plz set-version a@0\.2\.0-rc\.1 '
+  branch='release-plz-+dev/a/stub'
+  eq "release-flow's commit" "chore: release a-v0.2.0-rc.1" "$(remote log -1 --format=%s "$branch")"
+  want=$(printf '# Changelog\n\n## [Unreleased]\n\n## [0.2.0-rc.1] - 2026-12-19\n\n### Fixed\n\n- a change\n\n## [0.1.0] - 2026-12-01\n\n### Added\n\n- first')
+  eq "the changelog, only renamed by release-plz" "$want" "$(remote_show "$branch" crates/a/CHANGELOG.md)"
+
+  scenario "release-pr: release-plz opens the first release PR of a crate whose changelog it writes"
+  workspace "crates/*"
+  crate crates/c c 0.0.0
+  generated crates/c/CHANGELOG.md
+  # release-plz keeps a crate it never published at its version and writes that version's section.
+  export STUB_PR_VERSION=0.0.0 STUB_CHANGELOG=1
+  pr_run master package=c version=0.1.0
+  rc_is 0
+  out_is version 0.1.0
+  out_is pr-number 7
+  log_lacks 'gh pr (create|close)'
+  log_has 'release-plz set-version c@0\.1\.0 '
+  log_has 'gh pr edit 7 --title chore: release c-v0\.1\.0'
+  branch='release-plz-+master/c/stub'
+  want=$(printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n### Fixed\n\n- a change')
+  eq "the changelog, only renamed by release-plz" "$want" "$(remote_show "$branch" crates/c/CHANGELOG.md)"
 }
 
 tests_release_pr_first() {

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # A gh that logs its argv and answers from files in $GH_STATE: prs.json (gh pr list), releases (one
 # tag per line, for gh release view). `pr create` answers a URL, `pr view` the number NEW_PR.
+# It logs the tokens its environment holds into $LOG.env.
 echo "gh $*" >> "$LOG"
+for token in GIT_TOKEN GH_TOKEN CARGO_REGISTRY_TOKEN; do
+  if [ -n "${!token:-}" ]; then echo "$token: gh $*" >> "$LOG.env"; fi
+done
 case "$1 $2" in
   "pr create") echo "https://example.com/o/r/pull/${NEW_PR:-9}" ;;
   "pr view") echo "${NEW_PR:-9}" ;;

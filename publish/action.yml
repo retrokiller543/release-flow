@@ -88,7 +88,8 @@ runs:
 
     # Only a push that changes the version publishes, so an ordinary push right after a release
     # never publishes that release's version with its own contents. With a package, only that
-    # crate's version counts.
+    # crate's version counts. Only git that reaches the repository gets the github-token (see
+    # github-git.sh).
     - name: Did this push change the version?
       id: decide
       shell: bash
@@ -103,6 +104,8 @@ runs:
         GIT_TOKEN: ${{ inputs.github-token }}
       run: |
         set -euo pipefail
+        # shellcheck source=publish/github-git.sh
+        source "$GITHUB_ACTION_PATH/github-git.sh"
         rf=$RUNNER_TEMP/release-flow
         # output <name> <value>: add a step output. A line break would let the value set other
         # outputs, so it fails instead.
@@ -143,6 +146,9 @@ runs:
           done
         fi
         prefix=$PREFIX
+        if [ -n "$prefix" ] && ! err=$("$rf" check-prefix "$prefix" 2>&1); then
+          echo "::error::$err"; exit 1
+        fi
         if [ -z "$prefix" ]; then
           if [ -n "$PACKAGE" ]; then prefix=$("$rf" tag-prefix "$config" "$PACKAGE"); else prefix=v; fi
         fi
@@ -202,16 +208,6 @@ runs:
             # version, which the next step sets and commits, and this run publishes.
             stable=${now%%-*}
             tag=$prefix$stable
-            # github_git <args>: git against the repository with the github-token, which stays out
-            # of the command line and the URL. git asks this credential helper, which reads it from
-            # the environment, only when the server wants credentials, as it used the token in the
-            # URL: credentials actions/checkout persisted still go first.
-            github_git() {
-              GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' \
-                GIT_CONFIG_KEY_1=credential.helper \
-                GIT_CONFIG_VALUE_1='!f() { test "$1" = get && echo username=x-access-token && echo "password=$GIT_TOKEN"; }; f' \
-                git "$@"
-            }
             remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
 
             # A rerun of this push after a failed publish: the stable version's commit is already
@@ -224,7 +220,7 @@ runs:
                 git show "$1:$MANIFEST" > "$RUNNER_TEMP/released.toml" && "$rf" version "$RUNNER_TEMP/released.toml"
               fi
             }
-            github_git fetch --quiet "$remote" "$DEFAULT_BRANCH"
+            github_git fetch --quiet --no-recurse-submodules "$remote" "$DEFAULT_BRANCH"
             resume=""
             while read -r commit; do
               if [ -n "$commit" ] && [ "$(released "$commit")" = "$stable" ]; then
@@ -259,7 +255,7 @@ runs:
     # branch, rebased on whatever landed meanwhile, and is what gets published. Pushed with the
     # built-in GITHUB_TOKEN, it starts no other workflow run. When the push fails, say because
     # another crate graduated from the same push, the graduation is redone on the new head, up to
-    # 3 times.
+    # 3 times. Only git that reaches the repository gets the github-token (see github-git.sh).
     - name: Set the stable version on the default branch
       id: graduate
       if: steps.decide.outputs.graduate != ''
@@ -279,6 +275,8 @@ runs:
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
         set -euo pipefail
+        # shellcheck source=publish/github-git.sh
+        source "$GITHUB_ACTION_PATH/github-git.sh"
         rf=$RUNNER_TEMP/release-flow
         # output <name> <value>: add a step output. A line break would let the value set other
         # outputs, so it fails instead.
@@ -348,22 +346,12 @@ runs:
         }
 
         graduate
-        # github_git <args>: git against the repository with the github-token, which stays out of the
-        # command line and the URL. git asks this credential helper, which reads it from the
-        # environment, only when the server wants credentials, as it used the token in the URL:
-        # credentials actions/checkout persisted still go first.
-        github_git() {
-          GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' \
-            GIT_CONFIG_KEY_1=credential.helper \
-            GIT_CONFIG_VALUE_1='!f() { test "$1" = get && echo username=x-access-token && echo "password=$GIT_TOKEN"; }; f' \
-            git "$@"
-        }
         remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
         for retry in 0 1 2 3; do
           if [ "$retry" -gt 0 ]; then
             echo "::warning::$DEFAULT_BRANCH moved before $STABLE could be pushed; setting it again on the new head (retry $retry of 3)"
             git rebase --abort 2> /dev/null || true
-            github_git fetch --quiet "$remote" "$DEFAULT_BRANCH"
+            github_git fetch --quiet --no-recurse-submodules "$remote" "$DEFAULT_BRANCH"
             git checkout --quiet --force -B "$GITHUB_REF_NAME" FETCH_HEAD
             at=$("$rf" version "$CRATE")
             if [ "$at" != "$MERGED" ]; then
@@ -371,13 +359,13 @@ runs:
             fi
             graduate
           fi
-          github_git fetch --quiet "$remote" "$DEFAULT_BRANCH"
+          github_git fetch --quiet --no-recurse-submodules "$remote" "$DEFAULT_BRANCH"
           if [ "$DRY_RUN" = true ]; then
             git rebase --quiet FETCH_HEAD
             echo "::notice::dry run: would push $(git rev-parse --short HEAD) (chore: release $PREFIX$STABLE) to $DEFAULT_BRANCH"
             break
           fi
-          if git rebase --quiet FETCH_HEAD && github_git push --quiet "$remote" "HEAD:$DEFAULT_BRANCH"; then
+          if git rebase --quiet FETCH_HEAD && github_git push --quiet --no-recurse-submodules "$remote" "HEAD:$DEFAULT_BRANCH"; then
             break
           fi
           if [ "$retry" = 3 ]; then
@@ -414,6 +402,7 @@ runs:
           echo "::notice::dry run: release-plz checked the release above; it uploaded nothing and created no tag or GitHub release"
         fi
 
+    # Only gh gets the token.
     - name: Make sure the GitHub release exists
       if: steps.decide.outputs.publish == 'true' && inputs.github-release == 'true'
       shell: bash
@@ -427,6 +416,9 @@ runs:
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
         set -euo pipefail
+        github_token=$GH_TOKEN
+        unset GH_TOKEN
+        gh() { GH_TOKEN=$github_token command gh "$@"; }
         tag=$PREFIX$VERSION
         if gh release view "$tag" > /dev/null 2>&1; then
           exit 0

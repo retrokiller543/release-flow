@@ -114,6 +114,29 @@ tests_publish() {
   log_lacks 'gh release create'
   said 'dry run: release-plz creates the GitHub release v0\.2\.0'
 
+  scenario "publish: a tag-prefix outside A-Za-z0-9._/- is refused"
+  crate . solo 0.1.0
+  base_commit
+  setver Cargo.toml 0.2.0
+  push_change bump
+  pub_run master tag-prefix=-v
+  rc_is 1
+  said '::error::release-flow: tag-prefix "-v" is not the start of a valid git ref name'
+  log_lacks 'release-plz'
+  eq "no tags" "" "$(remote tag -l)"
+
+  scenario "publish: an explicit tag-prefix names the release"
+  crate . solo 0.1.0
+  base_commit
+  setver Cargo.toml 0.2.0
+  push_change bump
+  pub_run master tag-prefix=rel/v
+  rc_is 0
+  log_has "gh release create rel/v0\\.2\\.0 --target $sha "
+
+  scenario "publish: github_git hands the github-token to the server's host only"
+  github_git_credentials
+
   scenario "publish: dry-run accepts only true or false"
   crate . solo 0.1.0
   base_commit
@@ -126,6 +149,37 @@ tests_publish() {
   eq "no tags" "" "$(remote tag -l)"
 
   tests_publish_graduation
+}
+
+# github_git_credentials: what `git credential fill` gets through github_git (publish/github-git.sh)
+# for the server's host and for others, with a helper of the user's configured for every host.
+github_git_credentials() {
+  local helper
+  git config --global credential.helper '!f() { echo username=user; echo password=users-own; }; f'
+  # fill <protocol> <host>: the password github_git's git gets, or nothing.
+  fill() {
+    (
+      export GITHUB_SERVER_URL=https://example.com GIT_TOKEN=$GH_TOKEN_VALUE GIT_TERMINAL_PROMPT=0
+      # shellcheck source=../../publish/github-git.sh
+      source "$ROOT/publish/github-git.sh"
+      if [ -n "${GIT_TOKEN:-}" ]; then echo "GIT_TOKEN still set"; fi
+      printf 'protocol=%s\nhost=%s\n\n' "$1" "$2" | github_git credential fill 2> /dev/null | sed -n 's/^password=//p'
+    )
+  }
+  eq "the server" "$GH_TOKEN_VALUE" "$(fill https example.com)"
+  eq "another host" "users-own" "$(fill https other.example)"
+  eq "a host that starts like the server's" "users-own" "$(fill https example.com.other.example)"
+  eq "the server's host over http" "users-own" "$(fill http example.com)"
+  eq "the server's host on another port" "users-own" "$(fill https example.com:8443)"
+  # The helper itself answers only for the server, even where git would ask it for another host.
+  helper=$(sed -n "s/^ *GIT_CONFIG_VALUE_1='\(.*\)' \\\\$/\1/p" "$ROOT/publish/github-git.sh")
+  matches "the helper" '^!f\(\) ' "$helper"
+  for host in example.com other.example; do
+    eq "the helper alone, for $host" "$([ "$host" = example.com ] && echo "$GH_TOKEN_VALUE")" \
+      "$(printf 'protocol=https\nhost=%s\n\n' "$host" |
+        GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_TOKEN=$GH_TOKEN_VALUE GITHUB_GIT_SERVER=https://example.com \
+          git -c credential.helper="$helper" credential fill 2> /dev/null | sed -n 's/^password=//p')"
+  done
 }
 
 tests_publish_graduation() {
@@ -144,6 +198,13 @@ tests_publish_graduation() {
   log_has 'release-plz update --config .*release-plz\.toml --manifest-path Cargo\.toml$'
   log_has 'release-plz set-version 0\.2\.0 '
   log_lacks 'set-version .*@'
+  # The github-token reaches git only where it talks to the repository, and never a submodule.
+  env_has '^GIT_TOKEN: git fetch --quiet --no-recurse-submodules https://example\.com/o/r\.git master$'
+  env_has '^GIT_TOKEN: git ls-remote --tags https://example\.com/o/r\.git '
+  env_has '^GIT_TOKEN: git push --quiet --no-recurse-submodules https://example\.com/o/r\.git HEAD:master$'
+  env_has '^GIT_TOKEN: release-plz release '
+  env_has '^CARGO_REGISTRY_TOKEN: release-plz release '
+  env_has '^GH_TOKEN: gh release create '
   eq "master holds the stable version" 'version = "0.2.0"' "$(remote show master:Cargo.toml | grep '^version')"
   eq "graduation commit" "chore: release v0.2.0" "$(remote log -1 --format=%s master)"
   eq "tag v0.2.0 on the graduation commit" "$(remote rev-parse master)" "$(tag_commit v0.2.0)"
