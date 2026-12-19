@@ -97,9 +97,11 @@ func checkTagTemplate(template string) error {
 			return fmt.Errorf("git_tag_name %q uses {{ %s }}; only {{ package }} and {{ version }} are supported", template, m[1])
 		}
 	}
+
 	if versions != 1 {
 		return fmt.Errorf("git_tag_name %q must use {{ version }} exactly once, at the end", template)
 	}
+
 	if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(template, "{{", ""), "}}", ""), "{") {
 		return fmt.Errorf("git_tag_name %q has a stray brace", template)
 	}
@@ -113,6 +115,7 @@ func tagPrefix(text, pkg string) (string, error) {
 	if err := checkPackageName(pkg); err != nil {
 		return "", err
 	}
+
 	config, err := parseReleaseConfig(text)
 	if err != nil {
 		return "", err
@@ -122,6 +125,7 @@ func tagPrefix(text, pkg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	if !ok {
 		template = defaultTagTemplate
 	}
@@ -137,6 +141,7 @@ func templatePrefix(template, pkg string) (string, error) {
 	}
 
 	prefix := placeholder.ReplaceAllString(versionSuffix.ReplaceAllString(template, ""), pkg)
+
 	if err := checkRefPart("the tag prefix of git_tag_name "+strconv.Quote(template), prefix); err != nil {
 		return "", err
 	}
@@ -169,25 +174,31 @@ func onePackageConfig(text, pkg string) (string, error) {
 	if err := checkPackageName(pkg); err != nil {
 		return "", err
 	}
+
 	config, err := parseReleaseConfig(text)
 	if err != nil {
 		return "", err
 	}
+
 	idx := config.find(pkg)
 
 	tag, tagSet, err := config.stringKey(idx, "git_tag_name")
 	if err != nil {
 		return "", err
 	}
+
 	if !tagSet {
 		tag = defaultTagTemplate
 	}
+
 	if _, err := templatePrefix(tag, pkg); err != nil {
 		return "", err
 	}
+
 	if blocks := packageBlocks(text); blocks != len(config.Package) {
 		return "", fmt.Errorf("the config lists %d packages but has %d [[package]] tables; write each package as a [[package]] table", len(config.Package), blocks)
 	}
+
 	_, releaseNameSet, err := config.stringKey(idx, "git_release_name")
 	if err != nil {
 		return "", err
@@ -197,6 +208,7 @@ func onePackageConfig(text, pkg string) (string, error) {
 	if !tagSet {
 		added = append(added, "git_tag_name = "+strconv.Quote(tag)+"\n")
 	}
+
 	if !releaseNameSet {
 		added = append(added, "git_release_name = "+strconv.Quote(tag)+"\n")
 	}
@@ -211,15 +223,19 @@ func onePackageConfig(text, pkg string) (string, error) {
 				block++
 				current = block
 			}
+
 			out = append(out, line)
 			if current == idx && current >= 0 {
 				out = append(out, added...)
 			}
+
 			continue
 		}
+
 		if current >= 0 && releaseKey.MatchString(line) {
 			continue
 		}
+
 		out = append(out, line)
 	}
 
@@ -227,6 +243,7 @@ func onePackageConfig(text, pkg string) (string, error) {
 		if len(out) > 0 {
 			out = append(out, "\n")
 		}
+
 		out = append(out, "[[package]]\n")
 		out = append(out, added...)
 		out = append(out, "name = "+strconv.Quote(pkg)+"\n")
@@ -236,6 +253,7 @@ func onePackageConfig(text, pkg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	if err := checkReleasesOnly(result, pkg); err != nil {
 		return "", fmt.Errorf("the one-package config is wrong, please report it: %w\n%s", err, result)
 	}
@@ -265,6 +283,7 @@ func checkReleasesOnly(text, pkg string) error {
 	if err != nil {
 		return err
 	}
+
 	if config.Workspace["release"] != false {
 		return fmt.Errorf("[workspace] release is %v, not false", config.Workspace["release"])
 	}
@@ -280,6 +299,7 @@ func checkReleasesOnly(text, pkg string) error {
 			return fmt.Errorf("package %v has release = %v besides %s", p["name"], p["release"], pkg)
 		}
 	}
+
 	if found != 1 {
 		return fmt.Errorf("%d [[package]] blocks release %s, not 1", found, pkg)
 	}
@@ -302,6 +322,7 @@ func packagePRPrefix(prefix, branch, pkg string) (string, error) {
 	if err := checkPackageName(pkg); err != nil {
 		return "", err
 	}
+
 	if branch == "" {
 		return "", fmt.Errorf("the branch is empty")
 	}

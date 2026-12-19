@@ -24,6 +24,7 @@ func setWorkspaceKeys(text string, keys [][2]string) (string, error) {
 		if value != "true" && value != "false" {
 			value = strconv.Quote(value)
 		}
+
 		settings = append(settings, key+" = "+value+"\n")
 		patterns = append(patterns, regexp.MustCompile(`^\s*`+regexp.QuoteMeta(key)+`\s*=`))
 	}
@@ -39,11 +40,14 @@ func setWorkspaceKeys(text string, keys [][2]string) (string, error) {
 				header = len(out)
 				out = append(out, settings...)
 			}
+
 			continue
 		}
+
 		if inWorkspace && matchesAny(patterns, line) {
 			continue
 		}
+
 		out = append(out, line)
 	}
 
@@ -56,6 +60,7 @@ func setWorkspaceKeys(text string, keys [][2]string) (string, error) {
 	}
 
 	result := strings.Join(out, "")
+
 	var check map[string]any
 	if _, err := toml.Decode(result, &check); err != nil {
 		return "", fmt.Errorf("the release-plz config is not valid TOML after setting its keys: %w", err)
@@ -94,6 +99,7 @@ func writePackageConfig(in, out, pkg string, pairs []string) error {
 		if !ok || key == "" {
 			return fmt.Errorf("%q is not key=value", pair)
 		}
+
 		keys = append(keys, [2]string{key, value})
 	}
 
@@ -145,6 +151,7 @@ func prBranchPrefix(text string) (string, error) {
 	if !ok || prefix == "" {
 		return "", fmt.Errorf("pr_branch_prefix must be a non-empty string, not %v", value)
 	}
+
 	if err := checkRefPart("pr_branch_prefix", prefix); err != nil {
 		return "", err
 	}
@@ -197,6 +204,7 @@ func splitLines(text string) []string {
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
+
 	if len(lines) > 0 && !strings.HasSuffix(lines[len(lines)-1], "\n") {
 		lines[len(lines)-1] += "\n"
 	}

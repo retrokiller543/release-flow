@@ -155,7 +155,9 @@ func TestPRPrefixCommand(t *testing.T) {
 		err := run(args)
 		w.Close()
 		os.Stdout = stdout
+
 		out, _ := io.ReadAll(r)
+
 		return string(out), err
 	}
 

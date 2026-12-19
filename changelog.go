@@ -109,6 +109,7 @@ func foldChangelog(text, version string) (string, error) {
 			pres = append(pres, s)
 		}
 	}
+
 	if len(pres) == 0 {
 		return text, nil
 	}
@@ -122,6 +123,7 @@ func foldChangelog(text, version string) (string, error) {
 				groups = append(groups, group{heading: g.heading})
 				i = len(groups) - 1
 			}
+
 			for _, entry := range g.entries {
 				if !slices.Contains(groups[i].entries, entry) {
 					groups[i].entries = append(groups[i].entries, entry)
@@ -139,13 +141,16 @@ func foldChangelog(text, version string) (string, error) {
 			kept = append(kept, line)
 		}
 	}
+
 	if len(kept) > 0 {
 		body = append(append(body, kept...), "")
 	}
+
 	body = append(body, "Includes the changes of "+strings.Join(names, ", ")+".", "")
 	for _, g := range groups {
 		body = append(append(append(body, g.heading, ""), g.entries...), "")
 	}
+
 	if links := sectionLinks(sections[target].body); len(links) > 0 {
 		body = append(append(body, links...), "")
 	}
@@ -229,6 +234,7 @@ func promoteUnreleased(text, version, date string) (string, error) {
 		if len(content) > 0 {
 			body = append(append([]string{""}, content...), "")
 		}
+
 		switch {
 		case len(kept) > 0 && len(sections) == 1:
 			// The links follow the new section, a blank line apart, and end the file as before.
@@ -263,6 +269,7 @@ func trimBlankLines(lines []string) []string {
 	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
 		lines = lines[1:]
 	}
+
 	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
 		lines = lines[:len(lines)-1]
 	}

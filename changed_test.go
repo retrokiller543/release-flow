@@ -22,6 +22,7 @@ func repoAt(t *testing.T, files map[string]string) (string, func(map[string]stri
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
+
 		return strings.TrimSpace(string(out))
 	}
 	git("init", "-q")
@@ -36,6 +37,7 @@ func repoAt(t *testing.T, files map[string]string) (string, func(map[string]stri
 			if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 				t.Fatal(err)
 			}
+
 			if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
 				t.Fatal(err)
 			}

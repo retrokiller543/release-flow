@@ -225,6 +225,7 @@ func editFile(path string, edit func(string) (string, error)) error {
 	if err := checkEditable(path); err != nil {
 		return err
 	}
+
 	text, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -245,6 +246,7 @@ func checkEditable(path string) error {
 	if err != nil {
 		return err
 	}
+
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s is a symlink; release-flow edits only regular files", path)
 	}
@@ -253,14 +255,17 @@ func checkEditable(path string) error {
 	if err != nil {
 		return err
 	}
+
 	realWD, err := realAbs(wd)
 	if err != nil {
 		return err
 	}
+
 	realPath, err := realAbs(path)
 	if err != nil {
 		return err
 	}
+
 	if rel, err := filepath.Rel(realWD, realPath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("%s lies outside the working directory (at %s)", path, realPath)
 	}

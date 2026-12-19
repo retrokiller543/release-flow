@@ -30,6 +30,7 @@ func changedPackages(path, before string, warn func(string)) (changedMatrix, err
 	if out, err := exec.Command("git", "rev-parse", "--verify", "--quiet", before+"^{commit}").CombinedOutput(); err != nil {
 		return changedMatrix{}, fmt.Errorf("%q is not a commit: %s", before, strings.TrimSpace(string(out)))
 	}
+
 	members, err := workspaceMembers(path)
 	if err != nil {
 		return changedMatrix{}, err
@@ -40,6 +41,7 @@ func changedPackages(path, before string, warn func(string)) (changedMatrix, err
 		if m.Inherits {
 			return changedMatrix{}, fmt.Errorf("%s inherits version.workspace = true; workspaces that release in lockstep publish without a package", m.Manifest)
 		}
+
 		if !m.Publish || m.Version == "0.0.0" {
 			continue
 		}
@@ -48,10 +50,12 @@ func changedPackages(path, before string, warn func(string)) (changedMatrix, err
 			warn(fmt.Sprintf("%s (%s) was added at version %s; start new crates at 0.0.0, so it is not published", m.Name, m.Manifest, m.Version))
 			continue
 		}
+
 		old, err := versionAt(before, m.Manifest)
 		if err != nil {
 			return changedMatrix{}, err
 		}
+
 		if old != m.Version {
 			changed = append(changed, m)
 		}
@@ -88,6 +92,7 @@ func dependenciesFirst(chosen, all []member) ([]member, error) {
 	for _, m := range all {
 		byDir[filepath.Clean(m.Dir)] = m.Name
 	}
+
 	picked := map[string]member{}
 	for _, m := range chosen {
 		picked[m.Name] = m
@@ -99,6 +104,7 @@ func dependenciesFirst(chosen, all []member) ([]member, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		for _, dir := range deps {
 			if name, ok := byDir[dir]; ok && name != m.Name {
 				if _, ok := picked[name]; ok {
@@ -120,13 +126,16 @@ func dependenciesFirst(chosen, all []member) ([]member, error) {
 			for _, dep := range needs[name] {
 				ok = ok && done[dep]
 			}
+
 			if ok {
 				ready = append(ready, name)
 			}
 		}
+
 		if len(ready) == 0 {
 			return nil, fmt.Errorf("the changed packages depend on each other in a cycle")
 		}
+
 		sort.Strings(ready)
 		out = append(out, picked[ready[0]])
 		done[ready[0]] = true
@@ -176,11 +185,14 @@ func pathDependencies(m member) ([]string, error) {
 						return nil, err
 					}
 				}
+
 				if spec, ok = shared[name].(map[string]any); !ok {
 					continue
 				}
+
 				base = sharedDir
 			}
+
 			if p, ok := spec["path"].(string); ok {
 				dirs = append(dirs, filepath.Clean(filepath.Join(base, p)))
 			}
@@ -197,6 +209,7 @@ func workspaceDependencies(manifest string) (map[string]any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+
 	var ws struct {
 		Workspace struct {
 			Dependencies map[string]any `toml:"dependencies"`
@@ -205,6 +218,7 @@ func workspaceDependencies(manifest string) (map[string]any, string, error) {
 	if _, err := toml.DecodeFile(root, &ws); err != nil {
 		return nil, "", fmt.Errorf("%s: %w", root, err)
 	}
+
 	if ws.Workspace.Dependencies == nil {
 		ws.Workspace.Dependencies = map[string]any{}
 	}
@@ -220,10 +234,12 @@ func printChanged(path, before string) error {
 	if err != nil {
 		return err
 	}
+
 	out, err := json.Marshal(matrix)
 	if err != nil {
 		return err
 	}
+
 	fmt.Println(string(out))
 
 	return nil
