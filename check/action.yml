@@ -2,8 +2,9 @@ name: release-flow check
 description: >-
   On pull requests into the default branch and pushes to it, fail when the version is not X.Y.Z
   or X.Y.Z-<pre> (of one package, of the root, or of every publishable member of a virtual
-  workspace), and say what a pre-release becomes: merged into the default branch, it is
-  released as its stable X.Y.Z (see publish). Does nothing for other branches.
+  workspace without workspace.package.version), and say what a pre-release becomes: merged into
+  the default branch, it is released as its stable X.Y.Z (see publish). Does nothing for other
+  branches.
 author: retrokiller543
 
 inputs:
@@ -12,8 +13,9 @@ inputs:
     default: Cargo.toml
   package:
     description: >-
-      Check this package's version. Empty: the root's version, or, in a virtual workspace, every
-      publishable member's.
+      Check this package's version. Empty: the root's version (a package's, else
+      workspace.package.version), or, in a virtual workspace without workspace.package.version,
+      every publishable member's.
     default: ""
   default-branch:
     description: The branch stable versions publish from.
@@ -59,20 +61,28 @@ runs:
           fi
         }
         if [ -n "$PACKAGE" ]; then
-          check_version "$("$rf" package "$MANIFEST" "$PACKAGE" version)" "$PACKAGE" || exit 1
+          version=$("$rf" package "$MANIFEST" "$PACKAGE" version)
+          check_version "$version" "$PACKAGE" || exit 1
           exit 0
         fi
         if version=$("$rf" version "$MANIFEST" 2>"$RUNNER_TEMP/version.err"); then
           check_version "$version" || exit 1
           exit 0
         fi
-        # The root has no version: a virtual workspace, so check each publishable member.
-        if ! members=$("$rf" members "$MANIFEST" 2>/dev/null); then
+        # The root has no version. A virtual workspace (no [package]) checks each publishable
+        # member; anything else fails as before, with the error of reading the version.
+        if [ "$("$rf" virtual "$MANIFEST" 2>/dev/null)" != true ]; then
           cat "$RUNNER_TEMP/version.err" >&2; exit 1
         fi
+        members=$("$rf" members "$MANIFEST")
         failed=0
+        checked=0
         while IFS=$'\t' read -r name version publish _; do
           [ "$publish" = true ] || continue
+          checked=$((checked + 1))
           check_version "$version" "$name" || failed=1
         done <<< "$members"
+        if [ "$checked" = 0 ]; then
+          echo "::error::$MANIFEST is a virtual workspace without workspace.package.version or a publishable member; there is no version to check"; exit 1
+        fi
         exit "$failed"
