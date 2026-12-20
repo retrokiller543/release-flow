@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# The real git, logged, that first runs $RACE_SCRIPT (another push to the default branch) before
+# the next `git push` while $RACE_FILE holds a count of pushes to disturb. Like every stub, it logs
+# the tokens its environment holds into $LOG.env.
+echo "git $*" >> "$LOG"
+for token in GIT_TOKEN GH_TOKEN CARGO_REGISTRY_TOKEN; do
+  if [ -n "${!token:-}" ]; then echo "$token: git $*" >> "$LOG.env"; fi
+done
+if [ "${1:-}" = push ] && [ -n "${RACE_FILE:-}" ] && [ -f "$RACE_FILE" ]; then
+  n=$(cat "$RACE_FILE"); rm -f "$RACE_FILE"
+  if [ "$n" -gt 1 ]; then echo $((n - 1)) > "$RACE_FILE"; fi
+  "$RACE_SCRIPT" > /dev/null 2>&1
+fi
+exec "$REAL_GIT" "$@"

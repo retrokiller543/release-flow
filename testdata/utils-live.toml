@@ -1,0 +1,25 @@
+# release-plz config for upwell-live alone. release.yml passes it to retrokiller543/release-flow's
+# `config` input in both `release-pr` and `publish` for crates/live.
+#
+# release-plz works on the whole workspace even when given one crate's --manifest-path, so every
+# crate has its own config that turns every package off (`[workspace] release = false`) and only
+# this one back on. A release of one crate then never bumps, tags or publishes a sibling.
+#
+# The [workspace] settings below are the same in every crate's config: keep them in step.
+# - semver_check: cargo-semver-checks against the last published version turns a breaking change
+#   into a major bump (a minor one while 0.x).
+# - git_tag_name: each crate has its own tag, `<package>-v<version>` (`upwell-live-v0.1.0`).
+# - changelog_update = false: each crate's CHANGELOG.md is written by hand in Keep a Changelog form.
+# There is no version_group: every crate has its own version.
+
+[workspace]
+release = false
+semver_check = true
+pr_labels = ["release"]
+git_tag_name = "{{ package }}-v{{ version }}"
+git_release_type = "auto"
+changelog_update = false
+
+[[package]]
+name = "upwell-live"
+release = true

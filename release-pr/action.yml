@@ -16,6 +16,11 @@ inputs:
       The X.Y.Z to release instead of the one release-plz proposes, for when the next version is
       known. Needed for the first release of a project whose version is 0.0.0.
     default: ""
+  package:
+    description: >-
+      The Cargo package to release on its own, in a workspace whose crates have their own versions,
+      changelogs and tags. Empty releases the whole project, as release-plz's config says.
+    default: ""
   github-token:
     description: >-
       Pushes the PR branch and opens the PR: Contents and Pull requests, read and write. Not the
@@ -25,14 +30,18 @@ inputs:
     description: The root Cargo.toml.
     default: Cargo.toml
   changelog:
-    description: The changelog that a stable release folds its pre-release sections into.
-    default: CHANGELOG.md
+    description: >-
+      The changelog that a stable release folds its pre-release sections into. Empty means
+      CHANGELOG.md, or with a package the CHANGELOG.md in its directory.
+    default: ""
   config:
     description: The release-plz config. Empty uses release-plz.toml or .release-plz.toml if present.
     default: ""
   tag-prefix:
-    description: What comes before the version in a release tag, as in release-plz's git_tag_name.
-    default: v
+    description: >-
+      What comes before the version in a release tag, as in release-plz's git_tag_name. Empty
+      means v, or with a package its git_tag_name in the config, else <package>-v.
+    default: ""
   default-branch:
     description: The branch stable versions publish from.
     default: ${{ github.event.repository.default_branch }}
@@ -49,10 +58,10 @@ outputs:
     value: ${{ steps.set.outputs.version }}
   pr-number:
     description: The release PR's number.
-    value: ${{ steps.pr.outputs.number }}
+    value: ${{ steps.pr.outputs.number || steps.set.outputs.number }}
   pr-url:
     description: The release PR's URL.
-    value: ${{ steps.pr.outputs.url }}
+    value: ${{ steps.pr.outputs.url || steps.set.outputs.url }}
 
 runs:
   using: composite
@@ -62,6 +71,7 @@ runs:
       env:
         PRE: ${{ inputs.pre }}
         VERSION: ${{ inputs.version }}
+        PACKAGE: ${{ inputs.package }}
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
       run: |
         set -euo pipefail
@@ -76,6 +86,9 @@ runs:
         fi
         if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
           echo "::error::'$VERSION' is not a version like 0.1.0; give a pre-release label as pre"; exit 1
+        fi
+        if [ -n "$PACKAGE" ] && ! [[ "$PACKAGE" =~ ^[A-Za-z0-9_-]+$ ]]; then
+          echo "::error::'$PACKAGE' is not a Cargo package name"; exit 1
         fi
         if [ "$(git rev-parse --abbrev-ref HEAD)" != "$GITHUB_REF_NAME" ] || [ "$(git rev-parse --is-shallow-repository)" = true ]; then
           echo "::error::check out $GITHUB_REF_NAME with actions/checkout, fetch-depth: 0 and the github-token"; exit 1
@@ -99,7 +112,11 @@ runs:
     # release-plz finds its open release PRs by branch prefix alone, whatever their base, so each
     # base branch gets its own prefix: the config's pr_branch_prefix (release-plz's default
     # release-plz- without one) plus the branch. A release PR into one branch never replaces
-    # another's, and publish recognises all of them by the config's prefix.
+    # another's, and publish recognises all of them by the config's prefix. A package's release PRs
+    # get <config prefix>+<branch, escaped>/<package>/, which neither another package's prefix nor
+    # a whole-project one starts with (see packagePRPrefix in config.go), and a config that
+    # releases that package alone. release-plz reads the token from GIT_TOKEN, which only it gets:
+    # it pushes the PR branch and opens the PR.
     - name: Open the release PR
       id: pr
       shell: bash
@@ -107,34 +124,91 @@ runs:
         GIT_TOKEN: ${{ inputs.github-token }}
         CONFIG: ${{ inputs.config }}
         MANIFEST: ${{ inputs.manifest }}
+        PACKAGE: ${{ inputs.package }}
+        VERSION: ${{ inputs.version }}
+        CHANGELOG: ${{ inputs.changelog }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
       run: |
         set -euo pipefail
+        github_token=$GIT_TOKEN
+        unset GIT_TOKEN
         rf=$RUNNER_TEMP/release-flow
+        # output <name> <value>: add a step output. A line break would let the value set other
+        # outputs, so it fails instead.
+        output() {
+          if [[ "$2" == *[$'\r\n']* ]]; then
+            echo "::error::the $1 output has a line break"; return 1
+          fi
+          echo "$1=$2" >> "$GITHUB_OUTPUT"
+        }
         config=$CONFIG
         if [ -z "$config" ]; then
           for f in release-plz.toml .release-plz.toml; do
             if [ -f "$f" ]; then config=$f; break; fi
           done
         fi
-        prefix="$("$rf" pr-prefix "$config")${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}-"
-        "$rf" config "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"
-        before=$("$rf" version "$MANIFEST")
+        changelog=$CHANGELOG
+        tag_prefix=$TAG_PREFIX
+        if [ -n "$tag_prefix" ] && ! err=$("$rf" check-prefix "$tag_prefix" 2>&1); then
+          echo "::error::$err"; exit 1
+        fi
+        if [ -z "$PACKAGE" ]; then
+          prefix="$("$rf" pr-prefix "$config")${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}-"
+          "$rf" config "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"
+          before=$("$rf" version "$MANIFEST")
+          package_args=()
+          if [ -z "$changelog" ]; then changelog=CHANGELOG.md; fi
+          if [ -z "$tag_prefix" ]; then tag_prefix=v; fi
+        else
+          if ! inherits=$("$rf" package "$MANIFEST" "$PACKAGE" inherits); then
+            echo "::error::the workspace of $MANIFEST has no package $PACKAGE"; exit 1
+          fi
+          if [ "$inherits" = true ]; then
+            echo "::error::$PACKAGE inherits the workspace version (version.workspace = true); release it with the workspace, without package"; exit 1
+          fi
+          prefix=$("$rf" pr-prefix "$config" "$GITHUB_REF_NAME" "$PACKAGE")
+          "$rf" config --package "$PACKAGE" "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"
+          before=$("$rf" package "$MANIFEST" "$PACKAGE" version)
+          package_args=(--package "$PACKAGE")
+          if [ -z "$changelog" ]; then
+            changelog=$("$rf" package "$MANIFEST" "$PACKAGE" changelog)
+          fi
+          if [ -z "$tag_prefix" ]; then
+            tag_prefix=$("$rf" tag-prefix "$RUNNER_TEMP/release-plz.toml" "$PACKAGE")
+          fi
+        fi
+        output changelog "$changelog"
+        output tag-prefix "$tag_prefix"
 
-        release-plz release-pr --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" \
-          --git-token "$GIT_TOKEN" --output json > "$RUNNER_TEMP/release-pr.json"
+        GIT_TOKEN=$github_token release-plz release-pr --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" \
+          "${package_args[@]}" --output json > "$RUNNER_TEMP/release-pr.json"
 
         if [ "$(jq '.prs | length' "$RUNNER_TEMP/release-pr.json")" = 0 ]; then
+          # release-plz proposes nothing for a package it never published when it doesn't write the
+          # changelog. Its first release PR is opened by the next step, on a branch named as
+          # release-plz names them, so later runs find it.
+          if [ -n "$PACKAGE" ] && [ "$before" = 0.0.0 ] && [ -n "$VERSION" ]; then
+            output before "$before"
+            output head "$prefix$(date -u +%Y-%m-%dT%H-%M-%SZ)"
+            output prefix "$prefix"
+            output open true
+            echo "::notice::release-plz opened no release PR for $PACKAGE, which was never released; release-flow opens it"
+            exit 0
+          fi
+          if [ -n "$PACKAGE" ] && [ "$before" = 0.0.0 ]; then
+            echo "::error::$PACKAGE was never released; give its first version as the version input"; exit 1
+          fi
           echo "::error::nothing new to release on $GITHUB_REF_NAME since $before"; exit 1
         fi
-        {
-          echo "before=$before"
-          echo "head=$(jq -r '.prs[0].head_branch' "$RUNNER_TEMP/release-pr.json")"
-          echo "number=$(jq -r '.prs[0].number' "$RUNNER_TEMP/release-pr.json")"
-          echo "url=$(jq -r '.prs[0].html_url' "$RUNNER_TEMP/release-pr.json")"
-        } >> "$GITHUB_OUTPUT"
+        output before "$before"
+        output head "$(jq -r '.prs[0].head_branch' "$RUNNER_TEMP/release-pr.json")"
+        output number "$(jq -r '.prs[0].number' "$RUNNER_TEMP/release-pr.json")"
+        output url "$(jq -r '.prs[0].html_url' "$RUNNER_TEMP/release-pr.json")"
 
     # release-plz chose X.Y.Z and wrote its changelog section; this commit on the PR's own branch
-    # makes it the exact version. A version that can't be set closes the PR again.
+    # makes it the exact version. A version that can't be set closes the PR again. With a package,
+    # a changelog written by hand gets its Unreleased entries as the version's section, and a first
+    # release release-plz left alone gets its branch and PR here. Only gh gets the token.
     - name: Set the exact version on the release PR
       id: set
       shell: bash
@@ -143,20 +217,56 @@ runs:
         PRE: ${{ inputs.pre }}
         VERSION: ${{ inputs.version }}
         MANIFEST: ${{ inputs.manifest }}
-        CHANGELOG: ${{ inputs.changelog }}
-        PREFIX: ${{ inputs.tag-prefix }}
+        PACKAGE: ${{ inputs.package }}
+        CHANGELOG: ${{ steps.pr.outputs.changelog }}
+        PREFIX: ${{ steps.pr.outputs.tag-prefix }}
         BEFORE: ${{ steps.pr.outputs.before }}
         HEAD_BRANCH: ${{ steps.pr.outputs.head }}
         NUMBER: ${{ steps.pr.outputs.number }}
+        OPEN: ${{ steps.pr.outputs.open }}
+        PR_PREFIX: ${{ steps.pr.outputs.prefix }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -euo pipefail
+        github_token=$GH_TOKEN
+        unset GH_TOKEN
+        gh() { GH_TOKEN=$github_token command gh "$@"; }
         rf=$RUNNER_TEMP/release-flow
-        trap 'gh pr close "$NUMBER" --delete-branch --comment "release-flow could not set the exact version: $RUN_URL" || true' ERR
+        number=$NUMBER
+        pushed=false
+        # Close the PR, or delete the branch pushed for one that could not be opened.
+        undo() {
+          if [ -n "$number" ]; then
+            gh pr close "$number" --delete-branch --comment "release-flow could not set the exact version: $RUN_URL" || true
+          elif [ "$pushed" = true ]; then
+            git push --quiet origin --delete "$HEAD_BRANCH" || true
+          fi
+        }
+        trap undo ERR
+        # output <name> <value>: add a step output. A line break would let the value set other
+        # outputs, so it fails instead.
+        output() {
+          if [[ "$2" == *[$'\r\n']* ]]; then
+            echo "::error::the $1 output has a line break"; return 1
+          fi
+          echo "$1=$2" >> "$GITHUB_OUTPUT"
+        }
+        version_of() {
+          if [ -n "$PACKAGE" ]; then
+            "$rf" package "$MANIFEST" "$PACKAGE" version
+          else
+            "$rf" version "$MANIFEST"
+          fi
+        }
 
-        git fetch --quiet --tags origin "+refs/heads/$HEAD_BRANCH:refs/remotes/origin/$HEAD_BRANCH"
-        git switch --quiet -C "$HEAD_BRANCH" "origin/$HEAD_BRANCH"
-        proposed=$("$rf" version "$MANIFEST")
+        if [ "$OPEN" = true ]; then
+          git fetch --quiet --tags origin
+          git switch --quiet -c "$HEAD_BRANCH"
+        else
+          git fetch --quiet --tags origin "+refs/heads/$HEAD_BRANCH:refs/remotes/origin/$HEAD_BRANCH"
+          git switch --quiet -C "$HEAD_BRANCH" "origin/$HEAD_BRANCH"
+        fi
+        proposed=$(version_of)
         mapfile -t tags < <(git tag -l "${PREFIX}*")
         final=$("$rf" final "$proposed" "$VERSION" "$PRE" "$PREFIX" "${tags[@]}")
         if [ "$("$rf" newer "$BEFORE" "$final")" != true ]; then
@@ -166,12 +276,21 @@ runs:
         # release-plz sets the version, the version requirements on it (such as a lockstep
         # workspace's =x.y.z pins), Cargo.lock and the changelog section's title.
         if [ "$final" != "$proposed" ]; then
-          release-plz set-version "$final" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
+          if [ -n "$PACKAGE" ]; then
+            release-plz set-version "$PACKAGE@$final" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
+          else
+            release-plz set-version "$final" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
+          fi
+        fi
+        # A changelog written by hand gets its Unreleased entries as the version's section; one
+        # release-plz writes has that section already.
+        if [ -n "$PACKAGE" ] && [ -f "$CHANGELOG" ]; then
+          "$rf" release-changelog "$CHANGELOG" "$final" "$(date -u +%Y-%m-%d)"
         fi
         if [ -z "$PRE" ] && [ -f "$CHANGELOG" ]; then
           "$rf" fold-changelog "$CHANGELOG" "$final"
         fi
-        set_to=$("$rf" version "$MANIFEST")
+        set_to=$(version_of)
         if [ "$set_to" != "$final" ]; then
           echo "::error::$MANIFEST holds $set_to after setting $final"; false
         fi
@@ -180,8 +299,36 @@ runs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --quiet --all -m "chore: release $PREFIX$final"
-          git push --quiet origin "HEAD:$HEAD_BRANCH"
+          if [ "$OPEN" = true ]; then
+            git push --quiet origin "HEAD:refs/heads/$HEAD_BRANCH"
+            pushed=true
+          else
+            git push --quiet origin "HEAD:$HEAD_BRANCH"
+          fi
         fi
-        gh pr edit "$NUMBER" --title "chore: release $PREFIX$final"
-        echo "version=$final" >> "$GITHUB_OUTPUT"
-        echo "::notice::release PR #$NUMBER sets $final"
+        if [ "$OPEN" = true ]; then
+          body="The first release of \`$PACKAGE\`. release-plz opens no release PR for a package it never published when it doesn't write the changelog, so release-flow opened this one."
+          if notes=$("$rf" notes "$CHANGELOG" "$final" 2> /dev/null); then
+            body+=$'\n\n'"$notes"
+          fi
+          url=$(gh pr create --base "$GITHUB_REF_NAME" --head "$HEAD_BRANCH" --title "chore: release $PREFIX$final" --body "$body")
+          number=$(gh pr view "$url" --json number --jq .number)
+          output number "$number"
+          output url "$url"
+          # One open release PR per prefix, as release-plz keeps it: close the older ones of this
+          # package into this branch, from this repository, and delete their branches. A newer
+          # one, from a run that overlapped this one, stays.
+          if listed=$(gh pr list --state open --base "$GITHUB_REF_NAME" --limit 200 --json number,headRefName,baseRefName,isCrossRepository); then
+            mapfile -t older < <(jq -r --arg prefix "$PR_PREFIX" --arg base "$GITHUB_REF_NAME" --argjson new "$number" \
+              '.[] | select((.headRefName | startswith($prefix)) and .baseRefName == $base and (.isCrossRepository | not) and .number < $new) | .number' <<< "$listed")
+            for old in "${older[@]}"; do
+              gh pr close "$old" --delete-branch --comment "Replaced by #$number." || echo "::warning::could not close the older release PR #$old"
+            done
+          else
+            echo "::warning::could not list the open release PRs to close the older ones"
+          fi
+        else
+          gh pr edit "$NUMBER" --title "chore: release $PREFIX$final"
+        fi
+        output version "$final"
+        echo "::notice::release PR #$number sets $final"

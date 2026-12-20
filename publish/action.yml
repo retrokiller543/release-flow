@@ -15,15 +15,24 @@ inputs:
   manifest:
     description: The root Cargo.toml.
     default: Cargo.toml
+  package:
+    description: >-
+      The workspace package to publish, for crates that release independently: only its version
+      decides and only it is published. Empty publishes the workspace as release-plz configures it.
+    default: ""
   changelog:
-    description: The changelog whose section becomes a GitHub release's notes when release-plz didn't create it.
-    default: CHANGELOG.md
+    description: >-
+      The changelog whose section becomes a GitHub release's notes when release-plz didn't create
+      it. Empty uses CHANGELOG.md, or with a package the CHANGELOG.md in its directory.
+    default: ""
   config:
     description: The release-plz config. Empty uses release-plz.toml or .release-plz.toml if present.
     default: ""
   tag-prefix:
-    description: What comes before the version in a release tag, as in release-plz's git_tag_name.
-    default: v
+    description: >-
+      What comes before the version in a release tag, as in release-plz's git_tag_name. Empty uses
+      v, or with a package the config's git_tag_name for it, else <package>-v.
+    default: ""
   default-branch:
     description: The branch stable versions publish from.
     default: ${{ github.event.repository.default_branch }}
@@ -38,6 +47,12 @@ inputs:
       Install cargo-semver-checks when a pre-release merged into the default branch is released, for
       configs with semver_check (release-plz's default).
     default: "true"
+  dry-run:
+    description: >-
+      "true": do everything but upload to crates.io, push, and create tags and GitHub releases;
+      say what would have happened instead. The outputs are what a real run would give. Any value
+      but "true" or "false" fails the run.
+    default: "false"
 
 outputs:
   published:
@@ -50,6 +65,16 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        set -euo pipefail
+        if [ "$DRY_RUN" != true ] && [ "$DRY_RUN" != false ]; then
+          echo "::error::dry-run must be \"true\" or \"false\""; exit 1
+        fi
+
     # No module cache: setup-go rejects a cache path with "..", and the helper's one dependency
     # downloads in a moment.
     - uses: actions/setup-go@v6
@@ -62,25 +87,56 @@ runs:
       run: go build -C "$GITHUB_ACTION_PATH/.." -o "$RUNNER_TEMP/release-flow" .
 
     # Only a push that changes the version publishes, so an ordinary push right after a release
-    # never publishes that release's version with its own contents.
+    # never publishes that release's version with its own contents. With a package, only that
+    # crate's version counts. Only git that reaches the repository gets the github-token (see
+    # github-git.sh).
     - name: Did this push change the version?
       id: decide
       shell: bash
       env:
         BEFORE: ${{ github.event.before }}
         MANIFEST: ${{ inputs.manifest }}
+        PACKAGE: ${{ inputs.package }}
+        CHANGELOG: ${{ inputs.changelog }}
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
         CONFIG: ${{ inputs.config }}
         PREFIX: ${{ inputs.tag-prefix }}
-        GH_TOKEN: ${{ inputs.github-token }}
+        GIT_TOKEN: ${{ inputs.github-token }}
       run: |
         set -euo pipefail
+        # shellcheck source=publish/github-git.sh
+        source "$GITHUB_ACTION_PATH/github-git.sh"
         rf=$RUNNER_TEMP/release-flow
+        # output <name> <value>: add a step output. A line break would let the value set other
+        # outputs, so it fails instead.
+        output() {
+          if [[ "$2" == *[$'\r\n']* ]]; then
+            echo "::error::the $1 output has a line break"; return 1
+          fi
+          echo "$1=$2" >> "$GITHUB_OUTPUT"
+        }
         if [ "$GITHUB_EVENT_NAME" != push ] || [[ "$GITHUB_REF" != refs/heads/* ]]; then
           echo "::error::publish runs on pushes to branches, not $GITHUB_EVENT_NAME on $GITHUB_REF"; exit 1
         fi
-        now=$("$rf" version "$MANIFEST")
-        echo "version=$now" >> "$GITHUB_OUTPUT"
+        # crate is the manifest whose version decides: the package's own, else the root one.
+        if [ -n "$PACKAGE" ]; then
+          if ! [[ "$PACKAGE" =~ ^[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::package \"$PACKAGE\" is not a Cargo package name"; exit 1
+          fi
+          crate=$("$rf" package "$MANIFEST" "$PACKAGE")
+          # git show and version-at take the manifest relative to the repository root.
+          if [[ "$crate" == /* || "$crate" == ..* ]]; then
+            echo "::error::$PACKAGE's manifest $crate is not below the working directory; give manifest as a path relative to the repository root"; exit 1
+          fi
+          now=$("$rf" package "$MANIFEST" "$PACKAGE" version)
+          changelog=$CHANGELOG
+          if [ -z "$changelog" ]; then changelog=$("$rf" package "$MANIFEST" "$PACKAGE" changelog); fi
+        else
+          crate=$MANIFEST
+          now=$("$rf" version "$MANIFEST")
+          changelog=${CHANGELOG:-CHANGELOG.md}
+        fi
+        output version "$now"
         skip() { echo "::notice::$1"; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0; }
 
         config=$CONFIG
@@ -89,10 +145,21 @@ runs:
             if [ -f "$f" ]; then config=$f; break; fi
           done
         fi
-        echo "config=$config" >> "$GITHUB_OUTPUT"
+        prefix=$PREFIX
+        if [ -n "$prefix" ] && ! err=$("$rf" check-prefix "$prefix" 2>&1); then
+          echo "::error::$err"; exit 1
+        fi
+        if [ -z "$prefix" ]; then
+          if [ -n "$PACKAGE" ]; then prefix=$("$rf" tag-prefix "$config" "$PACKAGE"); else prefix=v; fi
+        fi
+        output config "$config"
+        output crate "$crate"
+        output changelog "$changelog"
+        output prefix "$prefix"
 
         # A release PR's branch (named after the config's pr_branch_prefix) gets its version
-        # commit before the PR merges: the version publishes from where the PR merges into.
+        # commit before the PR merges: the version publishes from where the PR merges into. A
+        # package's release PR branch starts with the same prefix.
         pr_prefix=$("$rf" pr-prefix "$config")
         if [[ "$GITHUB_REF_NAME" == "$pr_prefix"* ]]; then
           skip "$GITHUB_REF_NAME is a release PR's branch (pr_branch_prefix $pr_prefix); it publishes once the PR merges"
@@ -104,14 +171,32 @@ runs:
         if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
           git fetch --quiet --depth=1 origin "$BEFORE" || skip "the commit before this push ($BEFORE) is unknown; not publishing"
         fi
-        git show "$BEFORE:$MANIFEST" > "$RUNNER_TEMP/before.toml"
-        was=$("$rf" version "$RUNNER_TEMP/before.toml")
+        if [ -n "$PACKAGE" ]; then
+          # A crate this push adds has no manifest before it, so 0.0.0 decides first.
+          if [ "$now" = 0.0.0 ]; then
+            skip "$PACKAGE is at 0.0.0, which is never released"
+          fi
+          if [ "$("$rf" package "$MANIFEST" "$PACKAGE" inherits)" != false ]; then
+            echo "::error::$PACKAGE inherits the workspace version (version.workspace = true); publish it with the workspace, without package"; exit 1
+          fi
+          if ! git cat-file -e "$BEFORE:./$crate" 2>/dev/null; then
+            echo "::warning::this push adds $PACKAGE at $now; not publishing. Start a new crate at 0.0.0 and release it through a release PR"
+            echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          was=$("$rf" version-at "$BEFORE" "$crate")
+        else
+          git show "$BEFORE:$MANIFEST" > "$RUNNER_TEMP/before.toml"
+          was=$("$rf" version "$RUNNER_TEMP/before.toml")
+        fi
 
         if [ "$now" = "$was" ]; then
           skip "this push leaves the version at $now; nothing to publish"
         fi
         if [ "$now" = 0.0.0 ]; then
           skip "0.0.0 is never released"
+        fi
+        if [ -n "$PACKAGE" ] && [ "$("$rf" package "$MANIFEST" "$PACKAGE" publish)" != true ]; then
+          skip "$PACKAGE is not published (publish = false); nothing to publish"
         fi
         if [ "$("$rf" newer "$was" "$now")" != true ]; then
           echo "::warning::the version went from $was to $now; not publishing"
@@ -122,29 +207,35 @@ runs:
             # A release branch merged into the default branch: its pre-release becomes the stable
             # version, which the next step sets and commits, and this run publishes.
             stable=${now%%-*}
-            tag=$PREFIX$stable
-            remote="https://x-access-token:$GH_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
+            tag=$prefix$stable
+            remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
 
             # A rerun of this push after a failed publish: the stable version's commit is already
             # on the default branch, after this push. Publish that commit again; release-plz skips
             # what is already on crates.io.
-            git fetch --quiet "$remote" "$DEFAULT_BRANCH"
+            released() {
+              if [ -n "$PACKAGE" ]; then
+                "$rf" version-at "$1" "$crate"
+              else
+                git show "$1:$MANIFEST" > "$RUNNER_TEMP/released.toml" && "$rf" version "$RUNNER_TEMP/released.toml"
+              fi
+            }
+            github_git fetch --quiet --no-recurse-submodules "$remote" "$DEFAULT_BRANCH"
             resume=""
             while read -r commit; do
-              if [ -n "$commit" ] && git show "$commit:$MANIFEST" > "$RUNNER_TEMP/released.toml" &&
-                [ "$("$rf" version "$RUNNER_TEMP/released.toml")" = "$stable" ]; then
+              if [ -n "$commit" ] && [ "$(released "$commit")" = "$stable" ]; then
                 resume=$commit; break
               fi
             done < <(git log --format=%H --fixed-strings --grep="chore: release $tag" "$GITHUB_SHA..FETCH_HEAD")
 
             # The stable tag may only point at that commit; any other is an unrelated release.
-            tagged=$(git ls-remote --tags "$remote" "refs/tags/$tag" "refs/tags/$tag^{}" | awk '{ sha = $1 } END { print sha }')
+            tagged=$(github_git ls-remote --tags "$remote" "refs/tags/$tag" "refs/tags/$tag^{}" | awk '{ sha = $1 } END { print sha }')
             if [ -n "$tagged" ] && [ "$tagged" != "$resume" ]; then
               echo "::error::$DEFAULT_BRANCH received $now, but $tag is already released"; exit 1
             fi
 
-            echo "graduate=$stable" >> "$GITHUB_OUTPUT"
-            echo "resume=$resume" >> "$GITHUB_OUTPUT"
+            output graduate "$stable"
+            output resume "$resume"
           else
             echo "pre=true" >> "$GITHUB_OUTPUT"
           fi
@@ -159,9 +250,12 @@ runs:
         tool: release-plz@${{ inputs.release-plz-version }}${{ steps.decide.outputs.graduate != '' && inputs.semver-checks == 'true' && ',cargo-semver-checks' || '' }}
 
     # As a stable release PR would: release-plz writes the changelog of the commits since the last
-    # pre-release, the exact version is set, and the pre-releases are folded into its section. The
-    # commit goes onto the default branch, rebased on whatever landed meanwhile, and is what gets
-    # published. Pushed with the built-in GITHUB_TOKEN, it starts no other workflow run.
+    # pre-release (a hand-written changelog gets its Unreleased entries instead), the exact version
+    # is set, and the pre-releases are folded into its section. The commit goes onto the default
+    # branch, rebased on whatever landed meanwhile, and is what gets published. Pushed with the
+    # built-in GITHUB_TOKEN, it starts no other workflow run. When the push fails, say because
+    # another crate graduated from the same push, the graduation is redone on the new head, up to
+    # 3 times. Only git that reaches the repository gets the github-token (see github-git.sh).
     - name: Set the stable version on the default branch
       id: graduate
       if: steps.decide.outputs.graduate != ''
@@ -170,66 +264,121 @@ runs:
         GIT_TOKEN: ${{ inputs.github-token }}
         STABLE: ${{ steps.decide.outputs.graduate }}
         RESUME: ${{ steps.decide.outputs.resume }}
+        MERGED: ${{ steps.decide.outputs.version }}
         CONFIG: ${{ steps.decide.outputs.config }}
         MANIFEST: ${{ inputs.manifest }}
-        CHANGELOG: ${{ inputs.changelog }}
-        PREFIX: ${{ inputs.tag-prefix }}
+        PACKAGE: ${{ inputs.package }}
+        CRATE: ${{ steps.decide.outputs.crate }}
+        CHANGELOG: ${{ steps.decide.outputs.changelog }}
+        PREFIX: ${{ steps.decide.outputs.prefix }}
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        DRY_RUN: ${{ inputs.dry-run }}
       run: |
         set -euo pipefail
+        # shellcheck source=publish/github-git.sh
+        source "$GITHUB_ACTION_PATH/github-git.sh"
         rf=$RUNNER_TEMP/release-flow
+        # output <name> <value>: add a step output. A line break would let the value set other
+        # outputs, so it fails instead.
+        output() {
+          if [[ "$2" == *[$'\r\n']* ]]; then
+            echo "::error::the $1 output has a line break"; return 1
+          fi
+          echo "$1=$2" >> "$GITHUB_OUTPUT"
+        }
         if [ -n "$RESUME" ]; then
           git checkout --quiet -B "$GITHUB_REF_NAME" "$RESUME"
-          {
-            echo "sha=$RESUME"
-            echo "version=$STABLE"
-          } >> "$GITHUB_OUTPUT"
+          output sha "$RESUME"
+          output version "$STABLE"
           echo "::notice::$STABLE was set in $(git rev-parse --short HEAD) by an earlier run of this push; publishing it again"
           exit 0
         fi
 
-        "$rf" config "$CONFIG" "$RUNNER_TEMP/release-plz.toml"
-        before=$("$rf" version "$MANIFEST")
+        # The changelog is copied and edited in place: it must be a regular file of the checkout,
+        # not a symlink that points the write elsewhere.
+        if [ -L "$CHANGELOG" ] || { [ -e "$CHANGELOG" ] && [[ "$(realpath -- "$CHANGELOG")" != "$(pwd -P)"/* ]]; }; then
+          echo "::error::$CHANGELOG is a symlink or lies outside the checkout; release-flow edits only regular files in it"; exit 1
+        fi
 
-        release-plz update --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
-        proposed=$("$rf" version "$MANIFEST")
+        # With a package, release-plz updates and versions only that crate, and a changelog
+        # written by hand gives the stable version its Unreleased entries.
+        package_args=()
+        promote_args=()
+        version_spec=$STABLE
+        if [ -n "$PACKAGE" ]; then
+          package_args=(--package "$PACKAGE")
+          promote_args=(--promote)
+          version_spec=$PACKAGE@$STABLE
+        fi
 
-        # set-version renames the changelog section of the current version. Without new commits
-        # that is the last pre-release's, which stays as its history: keep the changelog as it was,
-        # and graduate-changelog adds the stable section.
-        if [ "$proposed" != "$STABLE" ]; then
-          keep=false
-          if [ "$proposed" = "$before" ] && [ -f "$CHANGELOG" ]; then
-            cp "$CHANGELOG" "$RUNNER_TEMP/changelog.md"; keep=true
+        # Sets the stable version on the checked-out commit and commits it.
+        graduate() {
+          "$rf" config "${package_args[@]}" "$CONFIG" "$RUNNER_TEMP/release-plz.toml"
+          before=$("$rf" version "$CRATE")
+
+          release-plz update --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" "${package_args[@]}"
+          proposed=$("$rf" version "$CRATE")
+
+          # set-version renames the changelog section of the current version. Without new commits
+          # that is the last pre-release's, which stays as its history: keep the changelog as it
+          # was, and graduate-changelog adds the stable section.
+          if [ "$proposed" != "$STABLE" ]; then
+            keep=false
+            if [ "$proposed" = "$before" ] && [ -f "$CHANGELOG" ]; then
+              cp "$CHANGELOG" "$RUNNER_TEMP/changelog.md"; keep=true
+            fi
+            release-plz set-version "$version_spec" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
+            if [ "$keep" = true ]; then
+              cp "$RUNNER_TEMP/changelog.md" "$CHANGELOG"
+            fi
           fi
-          release-plz set-version "$STABLE" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
-          if [ "$keep" = true ]; then
-            cp "$RUNNER_TEMP/changelog.md" "$CHANGELOG"
+          if [ -f "$CHANGELOG" ]; then
+            "$rf" graduate-changelog "${promote_args[@]}" "$CHANGELOG" "$STABLE" "$(date -u +%F)"
           fi
-        fi
-        if [ -f "$CHANGELOG" ]; then
-          "$rf" graduate-changelog "$CHANGELOG" "$STABLE" "$(date -u +%F)"
-        fi
-        set_to=$("$rf" version "$MANIFEST")
-        if [ "$set_to" != "$STABLE" ]; then
-          echo "::error::$MANIFEST holds $set_to after setting $STABLE"; exit 1
-        fi
+          set_to=$("$rf" version "$CRATE")
+          if [ "$set_to" != "$STABLE" ]; then
+            echo "::error::$CRATE holds $set_to after setting $STABLE"; exit 1
+          fi
 
-        git config user.name "github-actions[bot]"
-        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git commit --quiet --all -m "chore: release $PREFIX$STABLE"
-        remote="https://x-access-token:$GIT_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
-        git fetch --quiet "$remote" "$DEFAULT_BRANCH"
-        git rebase --quiet FETCH_HEAD
-        git push --quiet "$remote" "HEAD:$DEFAULT_BRANCH"
-        {
-          echo "sha=$(git rev-parse HEAD)"
-          echo "version=$STABLE"
-        } >> "$GITHUB_OUTPUT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --all -m "chore: release $PREFIX$STABLE"
+        }
+
+        graduate
+        remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+        for retry in 0 1 2 3; do
+          if [ "$retry" -gt 0 ]; then
+            echo "::warning::$DEFAULT_BRANCH moved before $STABLE could be pushed; setting it again on the new head (retry $retry of 3)"
+            git rebase --abort 2> /dev/null || true
+            github_git fetch --quiet --no-recurse-submodules "$remote" "$DEFAULT_BRANCH"
+            git checkout --quiet --force -B "$GITHUB_REF_NAME" FETCH_HEAD
+            at=$("$rf" version "$CRATE")
+            if [ "$at" != "$MERGED" ]; then
+              echo "::error::$DEFAULT_BRANCH moved $CRATE from $MERGED to $at meanwhile; not setting $STABLE"; exit 1
+            fi
+            graduate
+          fi
+          github_git fetch --quiet --no-recurse-submodules "$remote" "$DEFAULT_BRANCH"
+          if [ "$DRY_RUN" = true ]; then
+            git rebase --quiet FETCH_HEAD
+            echo "::notice::dry run: would push $(git rev-parse --short HEAD) (chore: release $PREFIX$STABLE) to $DEFAULT_BRANCH"
+            break
+          fi
+          if git rebase --quiet FETCH_HEAD && github_git push --quiet --no-recurse-submodules "$remote" "HEAD:$DEFAULT_BRANCH"; then
+            break
+          fi
+          if [ "$retry" = 3 ]; then
+            echo "::error::could not push $STABLE to $DEFAULT_BRANCH after 3 retries"; exit 1
+          fi
+        done
+        output sha "$(git rev-parse HEAD)"
+        output version "$STABLE"
         echo "::notice::$DEFAULT_BRANCH received $before; set $STABLE in $(git rev-parse --short HEAD) and publishing it"
 
     # The version check above decides; release_always lets release-plz publish any commit. A rerun
-    # skips what is already on crates.io and publishes the rest.
+    # skips what is already on crates.io and publishes the rest. release-plz reads the tokens from
+    # GIT_TOKEN and CARGO_REGISTRY_TOKEN; the helper runs without them.
     - name: Publish
       if: steps.decide.outputs.publish == 'true'
       shell: bash
@@ -238,11 +387,22 @@ runs:
         CARGO_REGISTRY_TOKEN: ${{ inputs.cargo-registry-token }}
         CONFIG: ${{ steps.decide.outputs.config }}
         MANIFEST: ${{ inputs.manifest }}
+        PACKAGE: ${{ inputs.package }}
+        DRY_RUN: ${{ inputs.dry-run }}
       run: |
         set -euo pipefail
-        "$RUNNER_TEMP/release-flow" config "$CONFIG" "$RUNNER_TEMP/release-plz.toml" release_always=true
-        release-plz release --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" --git-token "$GIT_TOKEN"
+        # With a package, the config releases only that crate.
+        package_args=()
+        if [ -n "$PACKAGE" ]; then package_args=(--package "$PACKAGE"); fi
+        env -u CARGO_REGISTRY_TOKEN -u GIT_TOKEN "$RUNNER_TEMP/release-flow" config "${package_args[@]}" "$CONFIG" "$RUNNER_TEMP/release-plz.toml" release_always=true
+        flags=()
+        if [ "$DRY_RUN" = true ]; then flags+=(--dry-run); fi
+        release-plz release --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" "${flags[@]}"
+        if [ "$DRY_RUN" = true ]; then
+          echo "::notice::dry run: release-plz checked the release above; it uploaded nothing and created no tag or GitHub release"
+        fi
 
+    # Only gh gets the token.
     - name: Make sure the GitHub release exists
       if: steps.decide.outputs.publish == 'true' && inputs.github-release == 'true'
       shell: bash
@@ -251,10 +411,14 @@ runs:
         VERSION: ${{ steps.graduate.outputs.version || steps.decide.outputs.version }}
         TARGET: ${{ steps.graduate.outputs.sha || github.sha }}
         PRE: ${{ steps.decide.outputs.pre }}
-        CHANGELOG: ${{ inputs.changelog }}
-        PREFIX: ${{ inputs.tag-prefix }}
+        CHANGELOG: ${{ steps.decide.outputs.changelog }}
+        PREFIX: ${{ steps.decide.outputs.prefix }}
+        DRY_RUN: ${{ inputs.dry-run }}
       run: |
         set -euo pipefail
+        github_token=$GH_TOKEN
+        unset GH_TOKEN
+        gh() { GH_TOKEN=$github_token command gh "$@"; }
         tag=$PREFIX$VERSION
         if gh release view "$tag" > /dev/null 2>&1; then
           exit 0
@@ -264,5 +428,10 @@ runs:
         fi
         flags=()
         if [ "$PRE" = true ]; then flags+=(--prerelease); fi
+        if [ "$DRY_RUN" = true ]; then
+          echo "::notice::dry run: release-plz creates the GitHub release $tag; had it not, this step would create it at $TARGET${PRE:+ as a pre-release} with these notes:"
+          cat "$RUNNER_TEMP/notes.md"
+          exit 0
+        fi
         gh release create "$tag" --target "$TARGET" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
         echo "::notice::created the missing GitHub release $tag"
