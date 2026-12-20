@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Run the composite actions' bash steps (check, release-pr, publish) against temporary git
+# Run the composite actions' bash steps (check, release-pr, publish, changed) against temporary git
 # repositories, with release-plz, gh and a logging git on PATH, and assert on their outputs, the
 # stubs' logged commands and what ends up on the origin. Needs git, go, jq, python3 with PyYAML.
 #
-# usage: scripts/test-actions.sh [check|release-pr|publish|publish-package]...   (default: all)
+# usage: scripts/test-actions.sh [check|release-pr|publish|publish-package|changed]...   (default: all)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -22,7 +22,7 @@ export RF_BIN RF_REAL=$RF_BIN
 source "$HERE/test-actions/lib.sh"
 
 groups=("$@")
-if [ ${#groups[@]} -eq 0 ]; then groups=(check release-pr publish publish-package); fi
+if [ ${#groups[@]} -eq 0 ]; then groups=(check release-pr publish publish-package changed); fi
 # shellcheck source=test-actions/check.sh
 source "$HERE/test-actions/check.sh"
 # shellcheck source=test-actions/release-pr.sh
@@ -31,6 +31,8 @@ source "$HERE/test-actions/release-pr.sh"
 source "$HERE/test-actions/publish.sh"
 # shellcheck source=test-actions/publish-package.sh
 source "$HERE/test-actions/publish-package.sh"
+# shellcheck source=test-actions/changed.sh
+source "$HERE/test-actions/changed.sh"
 
 start=$SECONDS
 for group in "${groups[@]}"; do

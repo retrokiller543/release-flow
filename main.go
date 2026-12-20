@@ -32,6 +32,13 @@
 //	                                          of its [[package]] block, else of [workspace],
 //	                                          else <package>-v, without the closing version;
 //	                                          config may be empty
+//	resolve <Cargo.toml> <config> <package> <changelog> <tag-prefix>
+//	                                          print the changelog path, then the tag prefix, of
+//	                                          a release: the given ones, else the package's
+//	                                          (CHANGELOG.md in its directory, the config's
+//	                                          git_tag_name for it), else CHANGELOG.md and v
+//	                                          without a package; the config and every other
+//	                                          argument may be empty
 //	members <Cargo.toml>                      list the workspace's packages, one per line:
 //	                                          name, version, publish (true/false), manifest
 //	                                          (tab separated); a member's Cargo.toml works
@@ -44,6 +51,14 @@
 //	                                          [package], else false
 //	version-at <commit> <Cargo.toml>          print the package version of the manifest at
 //	                                          commit, or 0.0.0 when it does not exist there
+//	changed <Cargo.toml> <commit>             print {"include":[{"package":name},...]}: the
+//	                                          workspace packages whose own version differs
+//	                                          from commit's, dependencies first; skips 0.0.0,
+//	                                          publish = false and crates new since commit;
+//	                                          fails on members inheriting the version
+//	config-path [config]                      print the release-plz config to use: config, else
+//	                                          release-plz.toml or .release-plz.toml in the
+//	                                          working directory if present, else nothing
 //	pr-prefix [release-plz.toml [branch package]]
 //	                                          print the config's pr_branch_prefix, or
 //	                                          release-plz's default release-plz-. With a
@@ -59,6 +74,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -71,7 +87,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|release-changelog|notes|config|tag-prefix|members|package|virtual|version-at|pr-prefix|check-prefix ...")
+		return fmt.Errorf("usage: release-flow version|newer|final|fold-changelog|graduate-changelog|release-changelog|notes|config|tag-prefix|resolve|members|package|virtual|version-at|changed|config-path|pr-prefix|check-prefix ...")
 	}
 
 	switch cmd, rest := args[0], args[1:]; {
@@ -80,123 +96,140 @@ func run(args []string) error {
 		if len(rest) == 1 {
 			path = rest[0]
 		}
-		v, err := packageVersion(path)
-		if err != nil {
-			return err
-		}
-		fmt.Println(v)
-		return nil
+
+		return printValue(packageVersion(path))
+
 	case cmd == "newer" && len(rest) == 2:
 		newer, err := isNewer(rest[0], rest[1])
-		if err != nil {
-			return err
-		}
-		fmt.Println(newer)
-		return nil
+
+		return printValue(strconv.FormatBool(newer), err)
+
 	case cmd == "final" && len(rest) >= 4:
 		v, notice, err := finalVersion(rest[0], rest[1], rest[2], rest[3], rest[4:])
-		if err != nil {
-			return err
-		}
-		if notice != "" {
+		if notice != "" && err == nil {
 			fmt.Fprintln(os.Stderr, "::notice::"+notice)
 		}
-		fmt.Println(v)
-		return nil
+
+		return printValue(v, err)
+
 	case cmd == "fold-changelog" && len(rest) == 2:
 		return editFile(rest[0], func(text string) (string, error) { return foldChangelog(text, rest[1]) })
+
 	case cmd == "graduate-changelog" && len(rest) == 3:
 		return editFile(rest[0], func(text string) (string, error) { return graduateChangelog(text, rest[1], rest[2], false) })
+
 	case cmd == "graduate-changelog" && len(rest) == 4 && rest[0] == "--promote":
 		return editFile(rest[1], func(text string) (string, error) { return graduateChangelog(text, rest[2], rest[3], true) })
+
 	case cmd == "release-changelog" && len(rest) == 3:
 		return editFile(rest[0], func(text string) (string, error) { return promoteUnreleased(text, rest[1], rest[2]) })
+
 	case cmd == "notes" && len(rest) == 2:
 		text, err := os.ReadFile(rest[0])
 		if err != nil {
 			return err
 		}
+
 		notes, err := sectionNotes(string(text), rest[1])
 		if err != nil {
 			return err
 		}
+
 		fmt.Print(notes)
+
 		return nil
+
 	case cmd == "config" && len(rest) >= 2:
 		pkg := ""
 		if rest[0] == "--package" {
 			if len(rest) < 4 {
 				return fmt.Errorf("usage: release-flow config [--package <name>] <in> <out> [key=value...]")
 			}
+
 			pkg, rest = rest[1], rest[2:]
 		}
+
 		return writePackageConfig(rest[0], rest[1], pkg, rest[2:])
+
 	case cmd == "tag-prefix" && len(rest) == 2:
-		prefix, err := configTagPrefix(rest[0], rest[1])
-		if err != nil {
-			return err
-		}
-		fmt.Println(prefix)
-		return nil
+		return printValue(configTagPrefix(rest[0], rest[1]))
+
+	case cmd == "resolve" && len(rest) == 5:
+		return printValue(resolveInputs(rest[0], rest[1], rest[2], rest[3], rest[4]))
+
 	case cmd == "members" && len(rest) == 1:
 		members, err := workspaceMembers(rest[0])
 		if err != nil {
 			return err
 		}
+
 		for _, m := range members {
 			fmt.Printf("%s\t%s\t%t\t%s\n", m.Name, m.Version, m.Publish, m.Manifest)
 		}
+
 		return nil
+
 	case cmd == "package" && (len(rest) == 2 || len(rest) == 3):
 		field := "manifest"
 		if len(rest) == 3 {
 			field = rest[2]
 		}
+
+		if err := checkPackageName(rest[1]); err != nil {
+			return err
+		}
+
 		m, err := findMember(rest[0], rest[1])
 		if err != nil {
 			return err
 		}
-		value, err := memberField(m, field)
-		if err != nil {
-			return err
-		}
-		fmt.Println(value)
-		return nil
+
+		return printValue(memberField(m, field))
+
 	case cmd == "virtual" && len(rest) == 1:
 		virtual, err := isVirtual(rest[0])
-		if err != nil {
-			return err
-		}
-		fmt.Println(virtual)
-		return nil
+
+		return printValue(strconv.FormatBool(virtual), err)
+
 	case cmd == "version-at" && len(rest) == 2:
-		v, err := versionAt(rest[0], rest[1])
-		if err != nil {
-			return err
-		}
-		fmt.Println(v)
-		return nil
+		return printValue(versionAt(rest[0], rest[1]))
+
+	case cmd == "changed" && len(rest) == 2:
+		return printChanged(rest[0], rest[1])
+
+	case cmd == "config-path" && len(rest) <= 1:
+		return printValue(configPath(strings.Join(rest, "")), nil)
+
 	case cmd == "pr-prefix" && (len(rest) <= 1 || len(rest) == 3):
 		path := ""
 		if len(rest) >= 1 {
 			path = rest[0]
 		}
+
 		prefix, err := configPRBranchPrefix(path)
-		if err != nil {
-			return err
+		if err == nil && len(rest) == 3 {
+			prefix, err = packagePRPrefix(prefix, rest[1], rest[2])
 		}
-		if len(rest) == 3 {
-			if prefix, err = packagePRPrefix(prefix, rest[1], rest[2]); err != nil {
-				return err
-			}
-		}
-		fmt.Println(prefix)
-		return nil
+
+		return printValue(prefix, err)
+
 	case cmd == "check-prefix" && len(rest) == 1:
 		return checkRefPart("tag-prefix", rest[0])
+
 	default:
 		return fmt.Errorf("unknown command or wrong arguments: %q", args)
 	}
+}
+
+// printValue prints v on a line, or returns err when there is one.
+func printValue(v string, err error) error {
+	if err != nil {
+		return err
+	}
+
+	fmt.Println(v)
+
+	return nil
 }
 
 // editFile rewrites a file in place through edit. It refuses a symlink, and a file that lies
@@ -206,6 +239,7 @@ func editFile(path string, edit func(string) (string, error)) error {
 	if err := checkEditable(path); err != nil {
 		return err
 	}
+
 	text, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -226,6 +260,7 @@ func checkEditable(path string) error {
 	if err != nil {
 		return err
 	}
+
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s is a symlink; release-flow edits only regular files", path)
 	}
@@ -234,14 +269,17 @@ func checkEditable(path string) error {
 	if err != nil {
 		return err
 	}
+
 	realWD, err := realAbs(wd)
 	if err != nil {
 		return err
 	}
+
 	realPath, err := realAbs(path)
 	if err != nil {
 		return err
 	}
+
 	if rel, err := filepath.Rel(realWD, realPath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("%s lies outside the working directory (at %s)", path, realPath)
 	}

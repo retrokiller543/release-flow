@@ -42,6 +42,21 @@ func TestPackageVersion(t *testing.T) {
 	}
 }
 
+// gitIn returns a function that runs git in dir as a fixed committer and returns its trimmed
+// output, failing the test on an error.
+func gitIn(t *testing.T, dir string) func(args ...string) string {
+	return func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+
+		return strings.TrimSpace(string(out))
+	}
+}
+
 // writeTree writes files (path to content) under a new temporary directory and returns it.
 func writeTree(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -63,8 +78,12 @@ func crate(name, version string) string {
 	return "[package]\nname = \"" + name + "\"\n" + version + "\n"
 }
 
-func TestWorkspaceMembers(t *testing.T) {
-	dir := writeTree(t, map[string]string{
+// memberTree writes a workspace of members of every kind: globbed, listed, excluded, inheriting
+// the version and unpublishable.
+func memberTree(t *testing.T) string {
+	t.Helper()
+
+	return writeTree(t, map[string]string{
 		"Cargo.toml":            "[workspace]\nmembers = [\"crates/*\", \"tools/cli\"]\nexclude = [\"crates/old\"]\n\n[workspace.package]\nversion = \"0.5.0\"\n",
 		"crates/a/Cargo.toml":   crate("a", "version = \"0.1.0\""),
 		"crates/b/Cargo.toml":   crate("b", "version.workspace = true"),
@@ -74,6 +93,10 @@ func TestWorkspaceMembers(t *testing.T) {
 		"crates/notes/readme":   "not a crate",
 		"tools/cli/Cargo.toml":  crate("cli", ""),
 	})
+}
+
+func TestWorkspaceMembers(t *testing.T) {
+	dir := memberTree(t)
 
 	members, err := workspaceMembers(filepath.Join(dir, "Cargo.toml"))
 	if err != nil {
@@ -88,8 +111,15 @@ func TestWorkspaceMembers(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q; want %q", got, want)
 	}
+}
 
-	// A member's manifest resolves to the same workspace.
+func TestWorkspaceMembersFromAMember(t *testing.T) {
+	dir := memberTree(t)
+
+	members, err := workspaceMembers(filepath.Join(dir, "Cargo.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	again, err := workspaceMembers(filepath.Join(dir, "crates/a/Cargo.toml"))
 	if err != nil || len(again) != len(members) {
 		t.Fatalf("from a member: %d members, %v; want %d", len(again), err, len(members))
@@ -165,15 +195,7 @@ func TestFindMember(t *testing.T) {
 
 func TestVersionAt(t *testing.T) {
 	dir := writeTree(t, map[string]string{"Cargo.toml": crate("a", "version = \"0.1.0\"")})
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
+	git := gitIn(t, dir)
 	git("init", "-q")
 	git("add", ".")
 	git("commit", "-q", "-m", "one")
@@ -273,5 +295,28 @@ func TestTableHeaderWithComment(t *testing.T) {
 		if tableHeader.MatchString(line) {
 			t.Errorf("%q is seen as a header", line)
 		}
+	}
+}
+
+func TestVersionAtMemberThatInheritedTheWorkspaceVersion(t *testing.T) {
+	before, _ := repoAt(t, map[string]string{
+		"Cargo.toml":          wsRoot + "\n[workspace.package]\nversion = \"0.1.0\"\n",
+		"crates/a/Cargo.toml": crate("a", "version.workspace = true"),
+	})
+
+	if got, err := versionAt(before, "crates/a/Cargo.toml"); err != nil || got != "0.1.0" {
+		t.Errorf("got %q, %v; want 0.1.0", got, err)
+	}
+
+	if err := run([]string{"version-at", before, "crates/a/Cargo.toml"}); err != nil {
+		t.Errorf("run version-at: %v", err)
+	}
+}
+
+func TestVersionAtWholeProjectWorkspaceRoot(t *testing.T) {
+	before, _ := repoAt(t, map[string]string{"Cargo.toml": wsRoot + "\n[workspace.package]\nversion = \"0.3.0\"\n"})
+
+	if got, err := versionAt(before, "Cargo.toml"); err != nil || got != "0.3.0" {
+		t.Errorf("got %q, %v; want 0.3.0", got, err)
 	}
 }

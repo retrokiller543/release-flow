@@ -71,7 +71,6 @@ runs:
       env:
         PRE: ${{ inputs.pre }}
         VERSION: ${{ inputs.version }}
-        PACKAGE: ${{ inputs.package }}
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
       run: |
         set -euo pipefail
@@ -86,9 +85,6 @@ runs:
         fi
         if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
           echo "::error::'$VERSION' is not a version like 0.1.0; give a pre-release label as pre"; exit 1
-        fi
-        if [ -n "$PACKAGE" ] && ! [[ "$PACKAGE" =~ ^[A-Za-z0-9_-]+$ ]]; then
-          echo "::error::'$PACKAGE' is not a Cargo package name"; exit 1
         fi
         if [ "$(git rev-parse --abbrev-ref HEAD)" != "$GITHUB_REF_NAME" ] || [ "$(git rev-parse --is-shallow-repository)" = true ]; then
           echo "::error::check out $GITHUB_REF_NAME with actions/checkout, fetch-depth: 0 and the github-token"; exit 1
@@ -114,9 +110,10 @@ runs:
     # release-plz- without one) plus the branch. A release PR into one branch never replaces
     # another's, and publish recognises all of them by the config's prefix. A package's release PRs
     # get <config prefix>+<branch, escaped>/<package>/, which neither another package's prefix nor
-    # a whole-project one starts with (see packagePRPrefix in config.go), and a config that
+    # a whole-project one starts with (see packagePRPrefix in onepackage.go), and a config that
     # releases that package alone. release-plz reads the token from GIT_TOKEN, which only it gets:
-    # it pushes the PR branch and opens the PR.
+    # it pushes the PR branch and opens the PR. The package name is an input: for one that does not
+    # fit, only the helper's own message, which quotes it, is printed.
     - name: Open the release PR
       id: pr
       shell: bash
@@ -141,42 +138,40 @@ runs:
           fi
           echo "$1=$2" >> "$GITHUB_OUTPUT"
         }
-        config=$CONFIG
-        if [ -z "$config" ]; then
-          for f in release-plz.toml .release-plz.toml; do
-            if [ -f "$f" ]; then config=$f; break; fi
-          done
+
+        config=$("$rf" config-path "$CONFIG")
+
+        if [ -n "$PACKAGE" ]; then
+          if ! out=$("$rf" package "$MANIFEST" "$PACKAGE" 2>&1); then
+            echo "::error::$out"; exit 1
+          fi
+
+          if ! inherits=$("$rf" package "$MANIFEST" "$PACKAGE" inherits 2>&1); then
+            echo "::error::$inherits"; exit 1
+          fi
+
+          if [ "$inherits" = true ]; then
+            echo "::error::$PACKAGE inherits the workspace version (version.workspace = true); release it with the workspace, without package"; exit 1
+          fi
         fi
-        changelog=$CHANGELOG
-        tag_prefix=$TAG_PREFIX
-        if [ -n "$tag_prefix" ] && ! err=$("$rf" check-prefix "$tag_prefix" 2>&1); then
-          echo "::error::$err"; exit 1
+
+        if ! resolved=$("$rf" resolve "$MANIFEST" "$config" "$PACKAGE" "$CHANGELOG" "$TAG_PREFIX" 2>&1); then
+          echo "::error::$resolved"; exit 1
         fi
+        { IFS= read -r changelog; IFS= read -r tag_prefix || true; } <<< "$resolved"
+
         if [ -z "$PACKAGE" ]; then
           prefix="$("$rf" pr-prefix "$config")${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}-"
           "$rf" config "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"
           before=$("$rf" version "$MANIFEST")
           package_args=()
-          if [ -z "$changelog" ]; then changelog=CHANGELOG.md; fi
-          if [ -z "$tag_prefix" ]; then tag_prefix=v; fi
         else
-          if ! inherits=$("$rf" package "$MANIFEST" "$PACKAGE" inherits); then
-            echo "::error::the workspace of $MANIFEST has no package $PACKAGE"; exit 1
-          fi
-          if [ "$inherits" = true ]; then
-            echo "::error::$PACKAGE inherits the workspace version (version.workspace = true); release it with the workspace, without package"; exit 1
-          fi
           prefix=$("$rf" pr-prefix "$config" "$GITHUB_REF_NAME" "$PACKAGE")
           "$rf" config --package "$PACKAGE" "$config" "$RUNNER_TEMP/release-plz.toml" "pr_branch_prefix=$prefix"
           before=$("$rf" package "$MANIFEST" "$PACKAGE" version)
           package_args=(--package "$PACKAGE")
-          if [ -z "$changelog" ]; then
-            changelog=$("$rf" package "$MANIFEST" "$PACKAGE" changelog)
-          fi
-          if [ -z "$tag_prefix" ]; then
-            tag_prefix=$("$rf" tag-prefix "$RUNNER_TEMP/release-plz.toml" "$PACKAGE")
-          fi
         fi
+
         output changelog "$changelog"
         output tag-prefix "$tag_prefix"
 
@@ -275,12 +270,12 @@ runs:
 
         # release-plz sets the version, the version requirements on it (such as a lockstep
         # workspace's =x.y.z pins), Cargo.lock and the changelog section's title.
+        version_spec=$final
+        if [ -n "$PACKAGE" ]; then
+          version_spec=$PACKAGE@$final
+        fi
         if [ "$final" != "$proposed" ]; then
-          if [ -n "$PACKAGE" ]; then
-            release-plz set-version "$PACKAGE@$final" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
-          else
-            release-plz set-version "$final" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
-          fi
+          release-plz set-version "$version_spec" --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST"
         fi
         # A changelog written by hand gets its Unreleased entries as the version's section; one
         # release-plz writes has that section already.

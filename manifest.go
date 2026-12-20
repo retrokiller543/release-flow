@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -44,9 +43,11 @@ func versionOfText(text, name string) (string, error) {
 	if _, err := toml.Decode(text, &manifest); err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
+
 	if v, ok := manifest.Package.Version.(string); ok && v != "" {
 		return v, nil
 	}
+
 	if v, ok := manifest.Workspace.Package.Version.(string); ok && v != "" {
 		return v, nil
 	}
@@ -80,6 +81,16 @@ func readManifest(path string) (manifestFile, error) {
 	return m, nil
 }
 
+// decodeManifest parses the text of the manifest called name.
+func decodeManifest(text, name string) (manifestFile, error) {
+	var m manifestFile
+	if _, err := toml.Decode(text, &m); err != nil {
+		return m, fmt.Errorf("%s: %w", name, err)
+	}
+
+	return m, nil
+}
+
 // workspaceRoot returns the manifest of the workspace the Cargo.toml at path belongs to: path
 // itself when it has a [workspace] table, else the nearest Cargo.toml above it that has one, else
 // path (a single crate). The result is relative to the working directory when path is and lies
@@ -97,10 +108,12 @@ func workspaceRoot(path string) (string, error) {
 			if err != nil {
 				return "", err
 			}
+
 			if m.Workspace != nil {
 				return relativeTo(path, candidate), nil
 			}
 		}
+
 		if dir == filepath.Dir(dir) {
 			return path, nil
 		}
@@ -113,10 +126,12 @@ func relativeTo(original, target string) string {
 	if filepath.IsAbs(original) {
 		return target
 	}
+
 	wd, err := os.Getwd()
 	if err != nil {
 		return target
 	}
+
 	rel, err := filepath.Rel(wd, target)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return target
@@ -125,14 +140,17 @@ func relativeTo(original, target string) string {
 	return rel
 }
 
-// member is one package of a workspace.
+// member is one package of a workspace: its name, its directory (joined onto the root's
+// directory), its Cargo.toml, its own version (or the workspace's when it inherits it, which
+// Inherits records for version.workspace = true), and whether it is published (Publish is false
+// for publish = false or publish = []).
 type member struct {
 	Name     string
-	Dir      string // directory of the crate, joined onto the root's directory
-	Manifest string // the crate's Cargo.toml
-	Version  string // the crate's own version, or the workspace's when it inherits it
-	Inherits bool   // version.workspace = true
-	Publish  bool   // false for publish = false or publish = []
+	Dir      string
+	Manifest string
+	Version  string
+	Inherits bool
+	Publish  bool
 }
 
 // workspaceMembers lists the packages of the workspace the Cargo.toml at path belongs to: the root
@@ -144,6 +162,7 @@ func workspaceMembers(path string) ([]member, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	rootManifest, err := readManifest(root)
 	if err != nil {
 		return nil, err
@@ -162,6 +181,7 @@ func workspaceMembers(path string) ([]member, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: exclude %q: %w", root, pattern, err)
 			}
+
 			for _, m := range matches {
 				excluded[m] = true
 			}
@@ -174,18 +194,23 @@ func workspaceMembers(path string) ([]member, error) {
 				if matches, err = filepath.Glob(matches[0]); err != nil {
 					return nil, fmt.Errorf("%s: member %q: %w", root, pattern, err)
 				}
+
 				sort.Strings(matches)
 			}
+
 			for _, dir := range matches {
 				if excluded[dir] || slices.Contains(dirs, dir) {
 					continue
 				}
+
 				if _, err := os.Stat(filepath.Join(dir, "Cargo.toml")); err != nil {
 					if glob {
 						continue
 					}
+
 					return nil, fmt.Errorf("%s: member %q has no Cargo.toml", root, pattern)
 				}
+
 				dirs = append(dirs, dir)
 			}
 		}
@@ -196,10 +221,12 @@ func workspaceMembers(path string) ([]member, error) {
 		if err := checkInside(rootDir, dir); err != nil {
 			return nil, fmt.Errorf("%s: %w", root, err)
 		}
+
 		m, err := loadMember(dir, rootManifest)
 		if err != nil {
 			return nil, err
 		}
+
 		members = append(members, m)
 	}
 
@@ -214,13 +241,16 @@ func loadMember(dir string, root manifestFile) (member, error) {
 	if err != nil {
 		return member{}, err
 	}
+
 	if m.Package == nil {
 		return member{}, fmt.Errorf("%s has no [package]", manifest)
 	}
+
 	name, ok := m.Package.Name.(string)
 	if !ok || name == "" {
 		return member{}, fmt.Errorf("%s has no package.name", manifest)
 	}
+
 	if !packageName.MatchString(name) {
 		return member{}, fmt.Errorf("%s: package.name %q is not a Cargo package name", manifest, name)
 	}
@@ -233,10 +263,12 @@ func loadMember(dir string, root manifestFile) (member, error) {
 		if v["workspace"] != true {
 			return member{}, fmt.Errorf("%s: package.version must be a string or `workspace = true`", manifest)
 		}
+
 		out.Inherits = true
 		if root.Workspace != nil {
 			out.Version, _ = root.Workspace.Package.Version.(string)
 		}
+
 		if out.Version == "" {
 			return member{}, fmt.Errorf("%s inherits its version but the workspace has no workspace.package.version", manifest)
 		}
@@ -269,6 +301,7 @@ func findMember(path, name string) (member, error) {
 		if m.Name == name {
 			return m, nil
 		}
+
 		names = append(names, m.Name)
 	}
 
@@ -301,14 +334,17 @@ func checkInside(root, dir string) error {
 	if strings.ContainsAny(dir, "\r\n") {
 		return fmt.Errorf("member path %q has a line break", dir)
 	}
+
 	realRoot, err := realAbs(root)
 	if err != nil {
 		return err
 	}
+
 	realDir, err := realAbs(dir)
 	if err != nil {
 		return err
 	}
+
 	if rel, err := filepath.Rel(realRoot, realDir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("member %s lies outside the workspace (at %s)", dir, realDir)
 	}
@@ -335,27 +371,4 @@ func isVirtual(path string) (bool, error) {
 	}
 
 	return m.Workspace != nil && m.Package == nil, nil
-}
-
-// versionAt prints the package version of the manifest at commit, or 0.0.0 when the commit has no
-// such file (a crate added since). A commit that does not exist is an error.
-func versionAt(commit, manifest string) (string, error) {
-	if out, err := exec.Command("git", "rev-parse", "--verify", "--quiet", commit+"^{commit}").CombinedOutput(); err != nil {
-		return "", fmt.Errorf("%q is not a commit: %s", commit, strings.TrimSpace(string(out)))
-	}
-
-	spec := commit + ":" + manifest
-	if !strings.HasPrefix(manifest, "./") && !filepath.IsAbs(manifest) {
-		spec = commit + ":./" + manifest
-	}
-	if err := exec.Command("git", "cat-file", "-e", spec).Run(); err != nil {
-		return "0.0.0", nil
-	}
-
-	out, err := exec.Command("git", "show", spec).Output()
-	if err != nil {
-		return "", fmt.Errorf("git show %s: %w", spec, err)
-	}
-
-	return versionOfText(string(out), spec)
 }

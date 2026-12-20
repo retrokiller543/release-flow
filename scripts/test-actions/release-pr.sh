@@ -120,7 +120,16 @@ tests_release_pr_package() {
   export STUB_PR_VERSION=0.1.1
   pr_run master package=ghost
   rc_is 1
-  said '::error::the workspace of Cargo.toml has no package ghost'
+  said '::error::release-flow: no package "ghost" in the workspace of Cargo.toml; packages: a, b, c'
+  log_lacks 'release-plz'
+
+  scenario "release-pr: a package name with a workflow command in it is not printed raw"
+  ws_two
+  export STUB_PR_VERSION=0.1.1
+  pr_run master "package=a"$'\n'"::stop-commands::x"
+  rc_is 1
+  said '::error::.*is not a package name'
+  no_say '^::stop-commands::'
   log_lacks 'release-plz'
 
   scenario "release-pr: a package that inherits the workspace version is refused"

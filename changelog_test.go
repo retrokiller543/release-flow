@@ -166,24 +166,6 @@ func TestSectionNotes(t *testing.T) {
 	}
 }
 
-func TestRunFoldsTheFileInPlace(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	path := filepath.Join(dir, "CHANGELOG.md")
-	if err := os.WriteFile(path, []byte(head+"## [0.2.0] - 2026-12-03\n\n### Fixed\n\n- last fix\n\n"+rc1+old), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := run([]string{"fold-changelog", path, "0.2.0"}); err != nil {
-		t.Fatal(err)
-	}
-
-	out, _ := os.ReadFile(path)
-	if !strings.Contains(string(out), "Includes the changes of 0.2.0-rc.1.") {
-		t.Errorf("not folded:\n%s", out)
-	}
-}
-
 func TestPromoteUnreleased(t *testing.T) {
 	const date = "2026-12-19"
 	entries := "### Added\n\n- a thing\n\n### Fixed\n\n- a fix\n"
@@ -245,22 +227,6 @@ func TestGraduateUsesUnreleasedEntries(t *testing.T) {
 	}
 }
 
-func TestRunReleaseChangelog(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	path := filepath.Join(dir, "CHANGELOG.md")
-	if err := os.WriteFile(path, []byte("# Changelog\n\n## [Unreleased]\n\n- x\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := run([]string{"release-changelog", path, "0.1.0", "2026-12-19"}); err != nil {
-		t.Fatal(err)
-	}
-	out, _ := os.ReadFile(path)
-	if string(out) != "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-19\n\n- x\n" {
-		t.Errorf("got %q", out)
-	}
-}
-
 func TestGraduateWithoutPromoteKeepsUnreleased(t *testing.T) {
 	in := "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- late entry\n\n" + rc1 + old
 	got, err := graduateChangelog(in, "0.2.0", "2026-12-05", false)
@@ -275,31 +241,6 @@ func TestGraduateWithoutPromoteKeepsUnreleased(t *testing.T) {
 		"### Fixed\n\n- *(cli)* shared fix\n\n" + rc1 + old
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestRunGraduateChangelogPromote(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	in := "# Changelog\n\n## [Unreleased]\n\n- late entry\n\n" + rc1
-	for _, tc := range []struct {
-		args    []string
-		entries string // what the stable section starts with
-	}{
-		{[]string{"graduate-changelog"}, "## [0.2.0] - 2026-12-05\n\nIncludes"},
-		{[]string{"graduate-changelog", "--promote"}, "## [0.2.0] - 2026-12-05\n\n- late entry\n\nIncludes"},
-	} {
-		path := filepath.Join(dir, "CHANGELOG.md")
-		if err := os.WriteFile(path, []byte(in), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := run(append(tc.args, path, "0.2.0", "2026-12-05")); err != nil {
-			t.Fatal(err)
-		}
-		out, _ := os.ReadFile(path)
-		if !strings.Contains(string(out), tc.entries) {
-			t.Errorf("%q: want %q in\n%s", tc.args, tc.entries, out)
-		}
 	}
 }
 

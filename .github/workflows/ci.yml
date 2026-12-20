@@ -28,7 +28,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sh"
           python3 - "$RUNNER_TEMP/sh" <<'PY'
           import re, sys, yaml
-          for action in ("release-pr", "publish", "check"):
+          for action in ("release-pr", "publish", "check", "changed"):
               steps = yaml.safe_load(open(f"{action}/action.yml"))["runs"]["steps"]
               for i, step in enumerate(steps):
                   if "run" in step:

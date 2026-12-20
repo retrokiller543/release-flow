@@ -115,43 +115,32 @@ runs:
           fi
           echo "$1=$2" >> "$GITHUB_OUTPUT"
         }
+        skip() { echo "::notice::$1"; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
         if [ "$GITHUB_EVENT_NAME" != push ] || [[ "$GITHUB_REF" != refs/heads/* ]]; then
           echo "::error::publish runs on pushes to branches, not $GITHUB_EVENT_NAME on $GITHUB_REF"; exit 1
         fi
         # crate is the manifest whose version decides: the package's own, else the root one.
         if [ -n "$PACKAGE" ]; then
-          if ! [[ "$PACKAGE" =~ ^[A-Za-z0-9_-]+$ ]]; then
-            echo "::error::package \"$PACKAGE\" is not a Cargo package name"; exit 1
-          fi
           crate=$("$rf" package "$MANIFEST" "$PACKAGE")
           # git show and version-at take the manifest relative to the repository root.
           if [[ "$crate" == /* || "$crate" == ..* ]]; then
             echo "::error::$PACKAGE's manifest $crate is not below the working directory; give manifest as a path relative to the repository root"; exit 1
           fi
           now=$("$rf" package "$MANIFEST" "$PACKAGE" version)
-          changelog=$CHANGELOG
-          if [ -z "$changelog" ]; then changelog=$("$rf" package "$MANIFEST" "$PACKAGE" changelog); fi
         else
           crate=$MANIFEST
           now=$("$rf" version "$MANIFEST")
-          changelog=${CHANGELOG:-CHANGELOG.md}
         fi
-        output version "$now"
-        skip() { echo "::notice::$1"; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0; }
 
-        config=$CONFIG
-        if [ -z "$config" ]; then
-          for f in release-plz.toml .release-plz.toml; do
-            if [ -f "$f" ]; then config=$f; break; fi
-          done
+        output version "$now"
+
+        config=$("$rf" config-path "$CONFIG")
+        if ! resolved=$("$rf" resolve "$MANIFEST" "$config" "$PACKAGE" "$CHANGELOG" "$PREFIX" 2>&1); then
+          echo "::error::$resolved"; exit 1
         fi
-        prefix=$PREFIX
-        if [ -n "$prefix" ] && ! err=$("$rf" check-prefix "$prefix" 2>&1); then
-          echo "::error::$err"; exit 1
-        fi
-        if [ -z "$prefix" ]; then
-          if [ -n "$PACKAGE" ]; then prefix=$("$rf" tag-prefix "$config" "$PACKAGE"); else prefix=v; fi
-        fi
+        { IFS= read -r changelog; IFS= read -r prefix || true; } <<< "$resolved"
+
         output config "$config"
         output crate "$crate"
         output changelog "$changelog"
@@ -311,17 +300,18 @@ runs:
           version_spec=$PACKAGE@$STABLE
         fi
 
-        # Sets the stable version on the checked-out commit and commits it.
+        # Sets the stable version on the checked-out commit and commits it. release-plz set-version
+        # renames the changelog section of the current version; without new commits that is the
+        # last pre-release's, which stays as its history, so the changelog is kept as it was and
+        # graduate-changelog adds the stable section.
         graduate() {
           "$rf" config "${package_args[@]}" "$CONFIG" "$RUNNER_TEMP/release-plz.toml"
           before=$("$rf" version "$CRATE")
 
-          release-plz update --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" "${package_args[@]}"
+          # shellcheck disable=SC2154 # github_token is set by github-git.sh
+          GIT_TOKEN=$github_token release-plz update --config "$RUNNER_TEMP/release-plz.toml" --manifest-path "$MANIFEST" "${package_args[@]}"
           proposed=$("$rf" version "$CRATE")
 
-          # set-version renames the changelog section of the current version. Without new commits
-          # that is the last pre-release's, which stays as its history: keep the changelog as it
-          # was, and graduate-changelog adds the stable section.
           if [ "$proposed" != "$STABLE" ]; then
             keep=false
             if [ "$proposed" = "$before" ] && [ -f "$CHANGELOG" ]; then

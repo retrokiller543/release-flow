@@ -42,6 +42,31 @@ func splitSections(lines []string) (head []string, sections []section) {
 	return head, sections
 }
 
+// joinSections is the lines of a changelog with the sections after its head.
+func joinSections(head []string, sections []section) []string {
+	out := head
+	for _, s := range sections {
+		out = append(append(out, s.header), s.body...)
+	}
+
+	return out
+}
+
+// versionHeader matches the heading of the `## [<version>]` section.
+func versionHeader(version string) *regexp.Regexp {
+	return regexp.MustCompile(`^## \[` + regexp.QuoteMeta(version) + `\]`)
+}
+
+// newSectionAt is where a new version's section goes: below an `## [Unreleased]` first section,
+// else first.
+func newSectionAt(sections []section) int {
+	if len(sections) > 0 && strings.HasPrefix(sections[0].header, "## [Unreleased]") {
+		return 1
+	}
+
+	return 0
+}
+
 // parseBody splits a section body into its text before the first heading and its groups, in the
 // order seen. Link definitions are left out: in the last section they are the file's footer, not
 // part of an entry (see sectionLinks).
@@ -68,9 +93,8 @@ func parseBody(body []string) (intro []string, groups []group) {
 
 func foldChangelog(text, version string) (string, error) {
 	head, sections := splitSections(strings.Split(text, "\n"))
-	quoted := regexp.QuoteMeta(version)
-	stable := regexp.MustCompile(`^## \[` + quoted + `\]`)
-	pre := regexp.MustCompile(`^## \[(` + quoted + `-[^\]]+)\]`)
+	stable := versionHeader(version)
+	pre := regexp.MustCompile(`^## \[(` + regexp.QuoteMeta(version) + `-[^\]]+)\]`)
 
 	target := slices.IndexFunc(sections, func(s section) bool { return stable.MatchString(s.header) })
 	if target < 0 {
@@ -85,6 +109,7 @@ func foldChangelog(text, version string) (string, error) {
 			pres = append(pres, s)
 		}
 	}
+
 	if len(pres) == 0 {
 		return text, nil
 	}
@@ -98,6 +123,7 @@ func foldChangelog(text, version string) (string, error) {
 				groups = append(groups, group{heading: g.heading})
 				i = len(groups) - 1
 			}
+
 			for _, entry := range g.entries {
 				if !slices.Contains(groups[i].entries, entry) {
 					groups[i].entries = append(groups[i].entries, entry)
@@ -115,24 +141,23 @@ func foldChangelog(text, version string) (string, error) {
 			kept = append(kept, line)
 		}
 	}
+
 	if len(kept) > 0 {
 		body = append(append(body, kept...), "")
 	}
+
 	body = append(body, "Includes the changes of "+strings.Join(names, ", ")+".", "")
 	for _, g := range groups {
 		body = append(append(append(body, g.heading, ""), g.entries...), "")
 	}
+
 	if links := sectionLinks(sections[target].body); len(links) > 0 {
 		body = append(append(body, links...), "")
 	}
+
 	sections[target].body = body
 
-	out := head
-	for _, s := range sections {
-		out = append(append(out, s.header), s.body...)
-	}
-
-	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n", nil
+	return strings.TrimRight(strings.Join(joinSections(head, sections), "\n"), "\n") + "\n", nil
 }
 
 // graduateChangelog prepares the changelog of a pre-release that is merged into the default branch
@@ -143,7 +168,7 @@ func foldChangelog(text, version string) (string, error) {
 // then folded into it.
 func graduateChangelog(text, version, date string, promote bool) (string, error) {
 	head, sections := splitSections(strings.Split(text, "\n"))
-	stable := regexp.MustCompile(`^## \[` + regexp.QuoteMeta(version) + `\]`)
+	stable := versionHeader(version)
 
 	if !slices.ContainsFunc(sections, func(s section) bool { return stable.MatchString(s.header) }) {
 		if promote {
@@ -152,20 +177,9 @@ func graduateChangelog(text, version, date string, promote bool) (string, error)
 				return "", err
 			}
 		} else {
-			at := 0
-			if len(sections) > 0 && strings.HasPrefix(sections[0].header, "## [Unreleased]") {
-				at = 1
-			}
-
 			added := section{header: "## [" + version + "] - " + date, body: []string{"", noChanges, ""}}
-			sections = slices.Insert(sections, at, added)
-
-			out := head
-			for _, s := range sections {
-				out = append(append(out, s.header), s.body...)
-			}
-
-			text = strings.Join(out, "\n")
+			sections = slices.Insert(sections, newSectionAt(sections), added)
+			text = strings.Join(joinSections(head, sections), "\n")
 		}
 	}
 
@@ -176,7 +190,7 @@ func graduateChangelog(text, version, date string, promote bool) (string, error)
 // GitHub release.
 func sectionNotes(text, version string) (string, error) {
 	_, sections := splitSections(strings.Split(text, "\n"))
-	header := regexp.MustCompile(`^## \[` + regexp.QuoteMeta(version) + `\]`)
+	header := versionHeader(version)
 
 	i := slices.IndexFunc(sections, func(s section) bool { return header.MatchString(s.header) })
 	if i < 0 {
@@ -198,15 +212,12 @@ var linkDefinition = regexp.MustCompile(`^\[[^\]]+\]:\s`)
 // returned as it is.
 func promoteUnreleased(text, version, date string) (string, error) {
 	head, sections := splitSections(strings.Split(text, "\n"))
-	stable := regexp.MustCompile(`^## \[` + regexp.QuoteMeta(version) + `\]`)
+	stable := versionHeader(version)
 	if slices.ContainsFunc(sections, func(s section) bool { return stable.MatchString(s.header) }) {
 		return text, nil
 	}
 
-	at := 0
-	if len(sections) > 0 && strings.HasPrefix(sections[0].header, "## [Unreleased]") {
-		at = 1
-	}
+	at := newSectionAt(sections)
 
 	body := []string{"", noChanges, ""}
 	var footer []string
@@ -224,6 +235,7 @@ func promoteUnreleased(text, version, date string) (string, error) {
 		if len(content) > 0 {
 			body = append(append([]string{""}, content...), "")
 		}
+
 		switch {
 		case len(kept) > 0 && len(sections) == 1:
 			// The links follow the new section, a blank line apart, and end the file as before.
@@ -231,6 +243,7 @@ func promoteUnreleased(text, version, date string) (string, error) {
 			if strings.HasSuffix(text, "\n") {
 				footer = append(footer, "")
 			}
+
 			sections[0].body = []string{""}
 		case len(content) > 0:
 			sections[0].body = append([]string{""}, kept...)
@@ -239,12 +252,7 @@ func promoteUnreleased(text, version, date string) (string, error) {
 
 	sections = slices.Insert(sections, at, section{header: "## [" + version + "] - " + date, body: body})
 
-	out := head
-	for _, s := range sections {
-		out = append(append(out, s.header), s.body...)
-	}
-
-	return strings.Join(append(out, footer...), "\n"), nil
+	return strings.Join(append(joinSections(head, sections), footer...), "\n"), nil
 }
 
 // sectionLinks returns the link definitions of a section body, which a rewritten body keeps last.
@@ -263,6 +271,7 @@ func trimBlankLines(lines []string) []string {
 	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
 		lines = lines[1:]
 	}
+
 	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
 		lines = lines[:len(lines)-1]
 	}
